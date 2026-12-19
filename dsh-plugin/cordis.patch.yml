@@ -1,0 +1,8 @@
+- insert:
+    - id: agent-workbench
+      name: dsh-agent-workbench
+      config:
+        host: !!js process.env.DSH_WORKBENCH_HOST ?? '127.0.0.1'
+        port: !!js Number(process.env.DSH_WORKBENCH_PORT ?? 3087)
+        stateDir: !!js process.env.DSH_WORKBENCH_STATE_DIR ?? ''
+        workspace: !!js process.env.DSH_WORKBENCH_WORKSPACE ?? ''

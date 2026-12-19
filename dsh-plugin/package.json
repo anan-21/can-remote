@@ -1,0 +1,38 @@
+{
+  "description": "Local Agent workbench for DeepSeek Harness: guided onboarding, copy-code machine joining, discover local and SSH-remote agents, team them up across machines, dispatch and watch tasks — no cloud server needed",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "exports": "./index.mjs",
+  "files": [
+    "index.mjs",
+    "page.mjs",
+    "cordis.patch.yml",
+    "locale",
+    "scripts",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "agent",
+    "workbench",
+    "cordis"
+  ],
+  "license": "MIT",
+  "main": "index.mjs",
+  "name": "dsh-agent-workbench",
+  "scripts": {
+    "test": "node test/smoke.mjs",
+    "sanitize": "node scripts/sanitize-check.mjs",
+    "prepack": "node scripts/sanitize-check.mjs"
+  },
+  "type": "module",
+  "version": "0.4.0"
+}
