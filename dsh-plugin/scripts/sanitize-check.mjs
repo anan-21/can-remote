@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const targets = [
-  'index.mjs', 'page.mjs', 'README.md', 'package.json', 'cordis.patch.yml',
+  'index.mjs', 'chat.mjs', 'page.mjs', 'README.md', 'package.json', 'cordis.patch.yml',
   'locale', 'test', 'scripts',
 ];
 const allowedIps = new Set([

@@ -35,6 +35,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PAGE_HTML } from './page.mjs';
+import { createPhoneChat } from './chat.mjs';
 
 export const name = 'agent-workbench';
 export const inject = ['tools'];
@@ -97,7 +98,7 @@ function findOnPath(bin, env = process.env) {
   return null;
 }
 
-function runCapture(argv, { cwd, input = '', timeoutMs = 3000, env = process.env } = {}) {
+function runCapture(argv, { cwd, input = '', timeoutMs = 3000, env = process.env, stdoutOnly = false } = {}) {
   return new Promise((resolve) => {
     let out = '';
     let settled = false;
@@ -111,7 +112,7 @@ function runCapture(argv, { cwd, input = '', timeoutMs = 3000, env = process.env
     const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch { /* gone */ } }, timeoutMs);
     const done = (result) => { if (!settled) { settled = true; clearTimeout(timer); resolve(result); } };
     child.stdout?.on('data', (d) => { out = tail(out + d.toString(), 8000); });
-    child.stderr?.on('data', (d) => { out = tail(out + d.toString(), 8000); });
+    child.stderr?.on('data', (d) => { if (!stdoutOnly) out = tail(out + d.toString(), 8000); });
     child.on('error', (err) => done({ ok: false, code: null, out, error: String(err?.message || err) }));
     child.on('close', (code) => done({ ok: code === 0, code, out: out.trim() }));
     child.stdin?.on('error', () => {}); // peer exited before reading (EPIPE)
@@ -151,7 +152,7 @@ class Ledger {
   }
   save() {
     const tmp = `${this.file}.tmp-${process.pid}`;
-    fs.writeFileSync(tmp, JSON.stringify(this.data, null, 2));
+    fs.writeFileSync(tmp, JSON.stringify(this.data, null, 2), { mode: 0o600 });
     fs.renameSync(tmp, this.file);
   }
   event(type, detail) {
@@ -380,16 +381,17 @@ export function parseConnectionLine(text) {
 // ---------------------------------------------------------------------------
 // Workbench core (also used directly by the smoke test, without DSH).
 // ---------------------------------------------------------------------------
-export function createWorkbench({ stateDir = defaultStateDir(), workspace = '', env = process.env, sshBin = 'ssh', homeDir = '', keygenBin = 'ssh-keygen' } = {}) {
+export function createWorkbench({ stateDir = defaultStateDir(), workspace = '', env = process.env, sshBin = 'ssh', homeDir = '', keygenBin = 'ssh-keygen', getController = () => null } = {}) {
   const ledger = new Ledger(stateDir);
   const running = new Map(); // branchId -> child process
+  const talking = new Set();
   const workdir = workspace || process.cwd();
   const home = homeDir || env.HOME || os.homedir();
 
   const agentById = (id) => ledger.data.agents.find((a) => a.id === id);
   const teamById = (id) => ledger.data.teams.find((t) => t.id === id);
   const machineById = (id) => ledger.data.machines.find((m) => m.id === id);
-  const isBusy = (agentId) => ledger.data.teams.some(
+  const isBusy = (agentId) => talking.has(agentId) || ledger.data.teams.some(
     (t) => t.branches.some((b) => b.agentId === agentId && b.status === 'running'));
 
   function ensureKnownAgents() {
@@ -623,6 +625,9 @@ export function createWorkbench({ stateDir = defaultStateDir(), workspace = '', 
   }
 
   function removeMachine(id) {
+    if (ledger.data.agents.some(a => a.machineId === id && isBusy(a.id))) {
+      throw Object.assign(new Error('该电脑还有任务在运行'), { statusCode: 409 });
+    }
     const before = ledger.data.machines.length;
     ledger.data.machines = ledger.data.machines.filter((m) => m.id !== id);
     if (ledger.data.machines.length === before) throw new Error(`没有这台机器：${id}`);
@@ -853,14 +858,15 @@ export function createWorkbench({ stateDir = defaultStateDir(), workspace = '', 
     return { removed: id };
   }
 
-  function createTeam({ title, goal, members }) {
+  function createTeam({ title, goal, members, tasks = [] }) {
     if (!title?.trim()) throw new Error('title 不能空');
     if (!Array.isArray(members) || members.length === 0) throw new Error('members 至少选一个伙伴');
-    const branches = members.map((memberId) => {
+    const branches = members.map((memberId, i) => {
       const agent = agentById(memberId);
       if (!agent) throw new Error(`没有这个伙伴：${memberId}（先探测或登记）`);
       return {
         id: uid('br'), agentId: memberId, label: agent.label,
+        task: typeof tasks[i] === 'string' ? tasks[i].trim() : '',
         machineId: agent.machineId || null, machineLabel: agent.machineLabel || '本机',
         status: 'pending', substate: null, notes: [], output_tail: '',
         started_at: null, finished_at: null, exit_code: null,
@@ -885,7 +891,8 @@ export function createWorkbench({ stateDir = defaultStateDir(), workspace = '', 
       `你正在一个 Agent 小组里干活。小组任务：${team.title}`,
       team.goal ? `目标：${team.goal}` : '',
       mates ? `队友：${mates}（各干各的分工，你只做自己这份并汇报结果）` : '',
-      `你的分工：完成小组任务中适合 ${branch.label} 的部分；做完用几句话汇报做了什么、产出在哪、还剩什么。`,
+      branch.task && branch.task !== team.title ? `你的分工：${branch.task}` :
+        `你的分工：完成小组任务中适合 ${branch.label} 的部分；做完用几句话汇报做了什么、产出在哪、还剩什么。`,
       notes ? `补充说明：\n${notes}` : '',
       extraNote ? `最新追加：${extraNote}` : '',
     ].filter(Boolean).join('\n');
@@ -918,7 +925,7 @@ export function createWorkbench({ stateDir = defaultStateDir(), workspace = '', 
         stdin: hasPlaceholder ? '' : prompt,
       };
     }
-    const argv = agent.dispatch.map((arg) => arg.replaceAll('{prompt}', prompt));
+    const argv = agent.dispatch.map((arg) => arg.replaceAll('{prompt}', () => prompt));
     const remoteCommand = [
       'mkdir -p "$HOME/.dsh-agent-workbench-pids"',
       `echo $$ > "$HOME/.dsh-agent-workbench-pids/${branch.id}.pid"`,
@@ -929,6 +936,25 @@ export function createWorkbench({ stateDir = defaultStateDir(), workspace = '', 
       argv: [sshBin, ...sshArgs(machine, remoteCommand)],
       stdin: hasPlaceholder ? '' : prompt,
     };
+  }
+
+  // A phone conversation on another machine never falls back to local execution.
+  async function remoteChat(id, text, history) {
+    const a = agentById(id);
+    const machine = a && machineById(a.machineId);
+    if (!machine || machine.status !== 'online' || !a.can_accept || isBusy(id)) return;
+    const prompt = [...history.map(m => (m.role === 'user' ? '用户：' : '助手：') + m.text), '用户：' + text].join('\n');
+    const {argv, stdin} = remoteDispatchArgv(machine, {id:uid('chat')}, a, prompt);
+    talking.add(id);
+    a.status = 'busy'; a.can_accept = false; a.reason = '正在对话'; a.evidence_at = nowIso();
+    try {
+      const result = await runCapture(argv, { cwd: workdir, env, input: stdin, stdoutOnly:true, timeoutMs:180000 });
+      if (result.ok) return result.out;
+    } finally {
+      talking.delete(id);
+      a.status = 'unknown'; a.reason = '正在更新状态'; a.evidence_at = nowIso();
+      void probeMachine(machine).catch(() => {});
+    }
   }
 
   function dispatchBranch(team, branch, extraNote = '') {
@@ -949,7 +975,7 @@ export function createWorkbench({ stateDir = defaultStateDir(), workspace = '', 
       });
     } else {
       const hasPlaceholder = agent.dispatch.some((arg) => arg.includes('{prompt}'));
-      const argv = agent.dispatch.map((arg) => arg.replaceAll('{prompt}', prompt));
+      const argv = agent.dispatch.map((arg) => arg.replaceAll('{prompt}', () => prompt));
       stdinText = hasPlaceholder ? '' : prompt;
       child = spawn(argv[0], argv.slice(1), {
         cwd: workdir, env, shell: false, windowsHide: true,
@@ -1055,7 +1081,7 @@ export function createWorkbench({ stateDir = defaultStateDir(), workspace = '', 
     return { team, started };
   }
 
-  function appendToTeam(teamId, message, agentId = '') {
+  function appendToTeam(teamId, message, agentId = '', recordOnly = false) {
     const team = teamById(teamId);
     if (!team) throw new Error(`没有这个小组：${teamId}`);
     if (!message?.trim()) throw new Error('追加内容不能空');
@@ -1064,7 +1090,7 @@ export function createWorkbench({ stateDir = defaultStateDir(), workspace = '', 
     const results = [];
     for (const branch of targets) {
       branch.notes.push({ at: nowIso(), text: message.trim() });
-      if (branch.status === 'running') {
+      if (recordOnly || branch.status === 'running') {
         // Generic CLIs cannot take mid-run input; the note is on the ledger
         // and rides along on the next dispatch. Say so, don't pretend.
         results.push({ agentId: branch.agentId, delivered: 'queued', note: '正在跑，追加已记下，下次派活带上；想立刻生效先叫停再派' });
@@ -1076,7 +1102,7 @@ export function createWorkbench({ stateDir = defaultStateDir(), workspace = '', 
     team.updated_at = nowIso();
     ledger.event('team.append', team.id);
     ledger.save();
-    return { team, results };
+    return { team, results, ...(recordOnly ? {note:'已记入任务卡，未重新派活。'} : {}) };
   }
 
   function stopTeam(teamId, agentId = '') {
@@ -1134,7 +1160,7 @@ export function createWorkbench({ stateDir = defaultStateDir(), workspace = '', 
     };
   }
 
-  return {
+  const wb = {
     probeAll, probeAgent, registerAgent, removeAgent,
     registerMachine, removeMachine, probeMachine,
     ensureJoinKey, addMachineCode, registerMachineFromConnectionLine,
@@ -1142,6 +1168,11 @@ export function createWorkbench({ stateDir = defaultStateDir(), workspace = '', 
     guide, guideAction, sshConfigCandidates,
     ledgerFile: ledger.file, stateDir: ledger.dir,
   };
+  wb.chat = createPhoneChat({
+    ledger, cwd: workdir, getController, remote:remoteChat,
+    createTeam: (args) => workbenchTools(wb).find(t => t.name === 'workbench_create_team').execute(args, {}),
+  });
+  return wb;
 }
 
 // ---------------------------------------------------------------------------
@@ -1187,19 +1218,26 @@ export function startServer(wb, { host = '127.0.0.1', port = 3087 } = {}) {
         }
       }
       const route = `${req.method} ${url.pathname}`;
+      const phone = req.headers['x-partner-deck'] === '1' && isLoopback(req.socket.remoteAddress) && !req.headers.origin;
+      const forClient = (state) => phone ? {...state, chat:wb.chat.state()} : state;
       if (route === 'GET /') {
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
         res.end(PAGE_HTML);
       } else if (route === 'GET /api/state') {
-        sendJson(res, 200, wb.snapshot());
+        sendJson(res, 200, forClient(wb.snapshot()));
+      } else if (route === 'POST /api/chat' && phone) {
+        sendJson(res, 200, wb.chat.send(await readBody(req)));
       } else if (route === 'POST /api/probe') {
-        sendJson(res, 200, await wb.probeAll());
+        sendJson(res, 200, forClient(await wb.probeAll()));
       } else if (route === 'POST /api/guide') {
         const body = await readBody(req);
         wb.guideAction(body.action);
         sendJson(res, 200, wb.snapshot());
       } else if (route === 'POST /api/agents') {
         const body = await readBody(req);
+        if (phone && wb.snapshot().agents.some(a => a.id === slugify(body.id))) {
+          sendJson(res,409,{error:'伙伴编号已存在'}); return;
+        }
         const agent = wb.registerAgent(body);
         await wb.probeAgent(agent);
         sendJson(res, 200, wb.snapshot());
@@ -1209,8 +1247,13 @@ export function startServer(wb, { host = '127.0.0.1', port = 3087 } = {}) {
         sendJson(res, 200, wb.snapshot());
       } else if (route === 'POST /api/machines') {
         const body = await readBody(req);
+        if (phone && wb.snapshot().machines.some(m => m.label === body.label ||
+            (m.target === body.target && m.port === (body.port || 22)))) {
+          sendJson(res,409,{error:'这台电脑已经登记'}); return;
+        }
         const machine = wb.registerMachine(body);
-        await wb.probeMachine(machine);
+        if (phone) void wb.probeMachine(machine).catch(() => {});
+        else await wb.probeMachine(machine);
         sendJson(res, 200, wb.snapshot());
       } else if (route === 'POST /api/machines/code') {
         const body = await readBody(req);
@@ -1232,7 +1275,7 @@ export function startServer(wb, { host = '127.0.0.1', port = 3087 } = {}) {
       } else if (/^POST \/api\/teams\/[^/]+\/(append|stop|dispatch|accept)$/.test(route)) {
         const [, teamId, action] = url.pathname.split('/').slice(2);
         const body = await readBody(req);
-        const result = action === 'append' ? wb.appendToTeam(teamId, body.message, body.agentId || '')
+        const result = action === 'append' ? wb.appendToTeam(teamId, body.message, body.agentId || '', phone && body.recordOnly)
           : action === 'stop' ? wb.stopTeam(teamId, body.agentId || '')
           : action === 'accept' ? wb.acceptTeam(teamId)
           : wb.dispatchTeam(teamId);
@@ -1241,7 +1284,7 @@ export function startServer(wb, { host = '127.0.0.1', port = 3087 } = {}) {
         sendJson(res, 404, { error: '没有这个入口' });
       }
     } catch (err) {
-      sendJson(res, 400, { error: String(err?.message || err) });
+      sendJson(res, err?.statusCode === 409 ? 409 : 400, { error: String(err?.message || err) });
     }
   });
 
@@ -1430,6 +1473,7 @@ export function apply(ctx, config = {}) {
   const wb = createWorkbench({
     stateDir: config.stateDir || defaultStateDir(),
     workspace: config.workspace || '',
+    getController: () => ctx.get?.('sessionController'),
   });
   const host = config.host || '127.0.0.1';
   const port = Number(config.port ?? 3087);

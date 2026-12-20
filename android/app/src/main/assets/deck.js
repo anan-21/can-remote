@@ -3,6 +3,8 @@ const $ = id=>document.getElementById(id);
 const page=$('page'), layer=$('layer');
 const esc = s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const paths={
+  chat:'M6 4h12a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H9l-5 3v-4a3 3 0 0 1-1-2V7a3 3 0 0 1 3-3ZM8 9h8m-8 4h5',
+  send:'M12 20V4m-7 7 7-7 7 7',
   scan:'M8 3H4a1 1 0 0 0-1 1v4m13-5h4q1 0 1 1v4M3 16v4q0 1 1 1h4m8 0h4q1 0 1-1v-4M3 12h18M7 8h4m2 8h4',
   pc:'M3 4h18v13H3zM8 21h8m-4-4v4',
   add:'M12 4v16M4 12h16',close:'M6 6l12 12M18 6 6 18',down:'m6 9 6 6 6-6',
@@ -22,15 +24,20 @@ const brand=`<span class="brand"><svg viewBox="0 0 36 36"><rect width="36" heigh
 const stages={
   idle:['空闲','green'],busy:['忙碌','blue'],offline:['离线','red'],unknown:['未知','gray'],
   unconfigured:['未配置','muted'],unavailable:['不可用','amber'],running:['进行中','blue'],
-  queued:['排队','gray'],delivered:['待验收','amber'],accepted:['已通过','green'],
+  draft:['待派活','gray'],queued:['排队','gray'],pending:['排队','gray'],stopping:['叫停中','amber'],
+  delivered:['待验收','amber'],accepted:['已通过','green'],
   stopped:['已停止','gray'],failed:['失败','red'],done:['完成','green']
 };
 const status = key=>{
   const [text,c]=stages[key]||stages.unknown;
   return `<span class="state ${c}"><i class="dot"></i>${text}</span>`;
 };
+function partnerKind(p) {
+  const kind=p.id.split(/[./]/).pop();
+  return kind==='gemini'?'gemini-cli':kind;
+}
 function mark(p,chosen=false) {
-  const kind=p.id.split('.').pop();
+  const kind=partnerKind(p);
   const symbol=({'codex':'terminal','claude-code':'star','gemini-cli':'gem','opencode':'code'})[kind];
   return `<span class="mark ${chosen?'chosen':symbol?esc(kind):''}">${chosen?icon('check'):symbol?icon(symbol):esc(Array.from(p.label)[0]||'P')}</span>`;
 }
@@ -60,6 +67,7 @@ window.deckReply=(id,reply)=>{
 let hosts=[],current=null,epoch=0,request=0,loading=false;
 let state=null,seen=0,error='',dialog='',focusId='',selected=new Set(),draft='',jobs=new Map(),all=false,toastTimer;
 let sending=false;
+let wall=false, machine='', posting=null, drafts=new Map(), follow=true;
 function toast(message) {
   clearTimeout(toastTimer);
   $('toast').textContent=message;
@@ -102,7 +110,7 @@ function pairPage() {
       <div id="pairNote" class="pairNote" role="alert"></div>
       ${btn('manual','手动输入','plain full')}
     </div>
-    ${btn('help',icon('terminal')+' node host.mjs','how full')}
+    ${btn('help',icon('terminal')+' node host/host.mjs','how full')}
   </div>`;
 }
 function manual() {
@@ -131,20 +139,55 @@ function activate(info) {
   hosts=info.hosts;
   current=hosts.find(h=>h.id===info.active)||null;
   epoch++; loading=false; state=null; seen=0; error=''; selected.clear(); all=false; draft='';jobs.clear();hide();
+  wall=false; machine=''; posting=null; drafts.clear(); follow=true;
   if (!current) return pairPage();
-  page.innerHTML=`<div class="page"><div class="top between">${brand}
+  page.innerHTML=`<div class="page talking" id="home"><div class="top between">${brand}
     ${btn('hosts',icon('pc')+'<span class="ellipsis">'+esc(current.name)+'</span>'+icon('down'),'computer')}</div>
-    <div class="fresh" id="fresh"></div>
+    <div class="tabs between">
+      <nav class="switch" aria-label="工作台">
+        ${btn('talk',icon('chat')+'对话','tab')}
+        ${btn('wall',icon('team')+'伙伴墙<i id="activity" hidden></i>','tab')}
+      </nav>
+      <div class="fresh" id="fresh"></div>
+    </div>
+    <section id="conversation">
+      <div id="thread" role="log" aria-label="对话" aria-live="polite"></div>
+      <div class="chat-tools">
+        ${btn('machines','','target','','执行机器')}
+        ${btn('ask','谁有空','chip','谁有空')}
+        ${btn('ask','查进度','chip','查进度')}
+      </div>
+      <div id="chatPartners" hidden></div>
+      <form class="composer" id="chatForm">
+        ${btn('chat-team',icon('team'),'selected','','组队')}
+        <input id="message" placeholder="发消息…" aria-label="消息" autocomplete="off" maxlength="4000" enterkeyhint="send">
+        <button class="primary" id="send" aria-label="发送">${icon('send')}</button>
+      </form>
+    </section>
+    <section id="wall" hidden>
     <div class="header between"><h2>伙伴 <span class="count" id="count"></span></h2>
       <div class="tools">${btn('probe',icon('refresh'),'icon','','探测伙伴')}${btn('add',icon('add'),'icon','','添加')}</div></div>
     <div id="partners"></div>
     <div class="header between"><h2>任务 <span class="count" id="teamCount"></span></h2>
       ${btn('all','全部')}</div><div id="tasks"></div>
-    </div><div class="dock"><form class="composer" id="compose">
+    <div class="dock"><form class="composer" id="compose">
       ${btn('selection',icon('team')+'<span id="picks"></span>','selected','','已选伙伴')}
       <input id="goal" placeholder="一句话派活…" aria-label="任务目标" autocomplete="off" maxlength="4000" enterkeyhint="go">
       <button class="primary" aria-label="组队">${icon('go')}</button>
-    </form></div>`;
+    </form></div></section></div>`;
+  $('message').addEventListener('input',chatPartners);
+  $('thread').addEventListener('scroll',()=>{
+    const el=$('thread');
+    if(el&&!wall) follow=el.scrollHeight-el.scrollTop-el.clientHeight<42;
+  });
+  if ('ResizeObserver' in window) {
+    const thread=$('thread');
+    const observer=new ResizeObserver(()=>{
+      if(!thread.isConnected) return observer.disconnect();
+      if(!wall&&follow) thread.scrollTop=thread.scrollHeight;
+    });
+    observer.observe(thread);
+  }
   window.scrollTo(0,0); paint(); poll();
 }
 function api(path,method='GET',body={}) {
@@ -152,7 +195,7 @@ function api(path,method='GET',body={}) {
   return native('api',{hostId:current.id,path:'/api/'+path,method,body});
 }
 async function poll(force=false) {
-  if(!current||!$('partners')|| (loading&&!force)||document.hidden) return;
+  if(!current||!$('partners')||posting||(loading&&!force)||document.hidden) return;
   const turn=++request, on=epoch;
   loading=true;
   try {
@@ -198,7 +241,7 @@ function partners() {
 function cards() {
   const list=state?.teams||[];
   const sorted=[...list].sort((a,b)=>priority(a)-priority(b));
-  function priority(team){return ({running:1,delivered:2,failed:3})[team.status]||4;}
+  function priority(team){return ({running:1,delivered:2,failed:3,draft:4})[team.status]||5;}
   if(!sorted.length) return `<div class="empty">${icon('doc')}${old()?'暂无数据':'还没有任务'}</div>`;
   return '<div class="list">'+sorted.slice(0,all?sorted.length:4).map(t=>{
     const done=t.branches.filter(b=>b.status==='done').length;
@@ -213,9 +256,131 @@ function cards() {
 function replace(el,html) {
   if(el && el._prev!==html){el.innerHTML=html;el._prev=html;}
 }
+function showWall(value) {
+  if(value===wall) return;
+  wall=value;
+  window.scrollTo(0,0);
+  paint();
+}
+function chatRoute(id) {
+  return state?.chat?.backends?.[id] || state?.chat;
+}
+function machineSheet() {
+  const list=[{id:'',name:current.name+' · 本机'},...(state?.machines||[])];
+  const rows=list.map(m=>{
+    const route=chatRoute(m.id);
+    const hint=route?.available===false?(route.reason||'对话未配置'):route?.backend;
+    return btn('target',icon(m.id?'terminal':'pc')+'<span class="grow wrap">'+esc(m.name)+
+      (hint?'<br><small>'+esc(hint)+'</small>':'')+'</span>'+(m.id===machine?icon('check'):''),'line',m.id);
+  });
+  sheet('machines','执行机器','<div class="list">'+rows.join('')+'</div>'+btn('remote',icon('add')+'添加 SSH 电脑','secondary full mt'));
+}
+function pickMachine(id) {
+  hide();
+  if(id===machine) return;
+  drafts.set(machine,$('message').value);
+  machine=id;
+  $('message').value=drafts.get(machine)||'';
+  follow=true;
+  renderChat();
+}
+const teamPrefix='/组队 ';
+function teamPrompt(id='') {
+  const input=$('message');
+  const rest=input.value.slice(teamPrefix.length);
+  if(!id){
+    input.value=input.value.startsWith(teamPrefix)?rest.slice(rest.indexOf(' ')+1):teamPrefix+' '+input.value;
+  }else{
+    const parts=rest.split(' ');
+    const ids=parts.shift().split(/[,，]/).filter(Boolean);
+    const next=ids.includes(id)?ids.filter(x=>x!==id):[...ids,id];
+    input.value=teamPrefix+next.join(',')+' '+parts.join(' ');
+  }
+  chatPartners();
+  input.focus();
+  input.setSelectionRange(input.value.length,input.value.length);
+}
+function chatPartners() {
+  const strip=$('chatPartners'), input=$('message');
+  const choosing=input.value.startsWith(teamPrefix);
+  strip.hidden=!choosing;
+  input.placeholder=choosing?'选择伙伴，写下任务':'发消息…';
+  if(!choosing)return;
+  const ids=input.value.slice(teamPrefix.length).split(' ')[0].split(/[,，]/);
+  const pool=(state?.partners||[]).filter(p=>p.can_dispatch&&(p.machine_id||'')===machine);
+  replace(strip,pool.map(p=>btn('mention',esc(p.label),ids.includes(p.id)?'chip picked':'chip',p.id)).join('')||
+    '<small>这台电脑暂无可派伙伴</small>');
+}
+function renderChat() {
+  const chat=state?.chat, legacy=state&&!chat;
+  if(legacy) wall=true;
+  page.querySelector('.switch').hidden=!!legacy;
+  page.querySelector('[data-do="wall"]').setAttribute('aria-pressed',String(wall));
+  page.querySelector('[data-do="talk"]').setAttribute('aria-pressed',String(!wall));
+  $('home').classList.toggle('talking',!wall);
+  $('activity').hidden=old()||!state?.teams.some(t=>t.status==='delivered'||t.status==='running');
+  $('wall').hidden=!wall;
+  $('conversation').hidden=wall;
+  if(wall) return;
+  const target=machine?(state?.machines||[]).find(m=>m.id===machine):{name:'本机'};
+  const route=chatRoute(machine), backend=route?.backend||'';
+  const blocked=!!posting||!chat||old()||!target;
+  const targetButton=page.querySelector('[data-do="machines"]');
+  replace(targetButton,icon('pc')+'<span class="ellipsis">'+esc(target?.name||'重新选机')+'</span>'+icon('down'));
+  for(const el of page.querySelectorAll('#send,[data-do="ask"]')) el.disabled=blocked;
+  chatPartners();
+  const history=(chat?.messages||[]).filter(m=>(m.machine_id||'')===machine);
+  if(posting?.machine_id===machine) history.push({role:'user',text:posting.text,status:'sending'});
+  let html=history.map(m=>{
+    const mine=m.role==='user', failed=m.status==='failed';
+    const wait=m.status==='running'&&!mine&&!m.text;
+    const caption=failed?'失败':m.status==='sending'?'发送中…':mine?'':m.backend||backend;
+    return `<div class="turn ${mine?'mine':'theirs'}${failed?' failed':''}">
+      ${caption?'<small>'+esc(caption)+'</small>':''}
+      <div class="bubble wrap" title="${esc(clock(m.at))}">${wait?'<span class="thinking" aria-label="正在回复"><i></i><i></i><i></i></span>':esc(m.text||'暂无回复')}</div></div>`;
+  }).join('');
+  if(!html) {
+    const title=!state?(error||'连接中…'):old()?'连接已中断':'今天想做什么？';
+    const subtitle=route?.available===false?'聊天不可用 · 可查进度':backend;
+    html=`<div class="start">${icon('chat')}<h1>${title}</h1>
+      ${subtitle?'<small>'+esc(subtitle)+'</small>':''}</div>`;
+  }
+  const thread=$('thread');
+  if(thread._prev!==html) {
+    replace(thread,html);
+    if(follow) thread.scrollTop=thread.scrollHeight;
+  }
+}
+async function sendMessage(quick) {
+  const input=$('message'), text=quick||val('message');
+  if(!text) return input.focus();
+  if(posting||!state?.chat||old())return;
+  if(machine&&!state.machines?.some(m=>m.id===machine)) return machineSheet();
+  const on=epoch, body={text,machine_id:machine};
+  posting=body;
+  ++request; // Invalidate a state request started before this turn.
+  loading=false;
+  follow=true;
+  if(!quick) input.value='';
+  renderChat();
+  try {
+    const result=await api('chat','POST',body);
+    if(on===epoch&&result.chat) state.chat=result.chat;
+  }catch(e){
+    if(on!==epoch)return;
+    if(!quick) {
+      if(machine===body.machine_id&&!input.value) input.value=text;
+      if(machine!==body.machine_id&&!drafts.get(body.machine_id)) drafts.set(body.machine_id,text);
+    }
+    toast(e.message);
+  }finally{
+    if(on===epoch) { posting=null; renderChat(); poll(true); }
+  }
+}
 function paint() {
   if(!$('partners')) return;
   fresh();
+  renderChat();
   $('count').textContent=state?.partners.length||'';
   $('teamCount').textContent=state?.teams.length||'';
   $('picks').textContent=selected.size||'';
@@ -314,7 +479,7 @@ function assign(text) {
   const available=(state?.partners||[]).filter(p=>p.can_dispatch);
   const mentions=[];
   for (const p of state.partners) {
-    const short=p.id.split('.').pop();
+    const short=partnerKind(p);
     const names=[p.label,p.id,...({codex:['codex'], 'claude-code':['Claude'],'gemini-cli':['Gemini'],opencode:['OpenCode']}[short]||[])];
     const found=names.map(n=>({word:n,index:text.toLowerCase().indexOf(n.toLowerCase())})).filter(m=>m.index>=0)
       .sort((a,b)=>a.index-b.index||b.word.length-a.word.length)[0];
@@ -375,7 +540,8 @@ function back(){
     if(dialog==='review'){saveDraft();$('goal').value=draft;}
     hide();
   } else if($('uri') && current) activate({hosts,active:current.id});
-  else if($('goal') && selected.size){selected.clear();jobs.clear();paint();}
+  else if(wall && selected.size){selected.clear();jobs.clear();paint();}
+  else if(wall && state?.chat) showWall(false);
   else window.Deck.send(JSON.stringify({id:++seq,op:'exit'}));
 }
 window.deckBack=back;
@@ -413,9 +579,16 @@ function dispatch(){
 async function act(action,id) {
   switch(action) {
     case 'close':case 'back':return back();
-    case 'help':return sheet('help','连接电脑',`<h3>01　电脑</h3><p>在 host.mjs 所在的文件夹打开终端。</p><pre>node host.mjs</pre>
-      <h3 class="mt">02　手机</h3><p>连同一 Wi-Fi 或 Tailscale，扫电脑上的码。也可粘贴完整配对串。</p>
-      <h3 class="mt">03　组队</h3><p>点选伙伴，写下目标。只连接你信任的电脑，配对串请保密。</p>`);
+    case 'help':return sheet('help','连接电脑',`<h3>01　电脑</h3><p>在仓库根目录安装插件，重启 DSH 后另开终端运行 host。</p><pre>dsh plugin --profile web add ./dsh-plugin\nnode host/host.mjs</pre>
+      <h3 class="mt">02　手机</h3><p>同一 Wi-Fi 直接扫码。跨网时两端单独安装 Tailscale，登录同一账号，粘贴对应配对串。</p>
+      <h3 class="mt">03　对话</h3><p>在对话里派活，到伙伴墙看结果。配对串请保密。</p>`);
+    case 'talk':return showWall(false);
+    case 'wall':return showWall(true);
+    case 'machines':return machineSheet();
+    case 'target':return pickMachine(id);
+    case 'ask':return sendMessage(id);
+    case 'chat-team':return teamPrompt();
+    case 'mention':return teamPrompt(id);
     case 'pair':return pairPage();
     case 'manual':return manual();
     case 'scan':return pair('scan',{});
@@ -452,7 +625,7 @@ async function act(action,id) {
     case 'append':
       return sheet('append','追加',`<form id="appendForm">
         <textarea id="addition" rows="4" maxlength="12000" placeholder="补充要求"></textarea>
-        <p>排队中的分支会收到，已启动分支只记入记录。</p>
+        <p>已启动分支只记账，下一次派活时带上。</p>
         <button class="primary full mt">追加</button></form>`,'',id);
     case 'stop':case 'accept':
       return mutate('teams/'+id+'/'+action,{},r=>{
@@ -477,6 +650,7 @@ function onForm(id) {
       return pair('pair',{uri});
     }
     case 'manualForm':return pair('pair',{host:val('address'),port:val('port'),token:val('secret'),name:val('nickname')});
+    case 'chatForm':return sendMessage();
     case 'compose':return review(true);
     case 'reviewForm':return dispatch();
     case 'appendForm':{

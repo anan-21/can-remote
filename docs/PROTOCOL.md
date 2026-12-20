@@ -1,6 +1,8 @@
 # 伙伴台 App 与 host · 协议 v1
 
-仅适用于安卓直连。DSH 插件独立运行，两者各自保存任务。
+App 0.2.0 → host 0.2.0 → 同一电脑的 DSH 插件 0.5.0。任务与消息写入插件账本。旧版 host 独立保存的任务不会自动导入。
+
+host 默认只向本机回环端口 3087 转发指定请求。插件与 host 的 `DSH_WORKBENCH_PORT` 需一致。插件未就绪时 ping 仍可用，state 返回 503。
 
 ## 配对
 
@@ -20,18 +22,27 @@ partnerdeck://pair?host=<电脑地址>&port=3088&token=<本地生成的令牌>&n
 | --- | --- |
 | GET /api/ping | 返回 `{ok,name,version,time}` |
 | GET /api/state | 读取全量快照 |
+| POST /api/chat | `{text,machine_id?}`，最多 4000 字，返回 `{ok,chat}`，从 state 取后续回复 |
 | POST /api/probe | 重新探测，返回快照 |
 | POST /api/teams | `{title,branches:[{partner_id,task}]}`，立即返回 `{ok,team}`，后台执行 |
-| POST /api/teams/:id/append | `{text}`，追加记账，只有排队分支会收到 |
+| POST /api/teams/:id/append | `{text}`，只记备注，运行中不插入，不触发重派 |
 | POST /api/teams/:id/stop | 取消排队并尝试停止进程，远端结果见 `stop_note` |
 | POST /api/teams/:id/accept | 对已交付任务记验收，不启动模型 |
 | POST /api/agents | `{id,label,command:[...]}`，参数中的 `{prompt}` 替换为任务，省略则走标准输入 |
 | POST /api/machines | `{name,ssh_target,port?,key_path?}`，登记 SSH 电脑，只存密钥路径 |
 | DELETE /api/machines/:id | 移除登记，仍有任务时返回 409 |
 
+## 对话
+
+`machine_id` 为空时使用本机 DSH Web 会话，同一插件下的手机共享一个本机会话。选已登记的 SSH 电脑时，调用该机可用的 Agent CLI，附上该机同一后端最近六轮成功对话。离线不转到本机。
+
+`chat` 包含本机的 `backend,available,reason`，按机器 ID 索引的 `backends` 和最近消息 `messages`。消息包含 `id,role,machine_id,text,at,status,backend`。按机器筛选并按消息 ID 更新。回复从 `running` 变为 `done` 或 `failed`。
+
+「谁有空」「查进度」直接读账本。「让初稿和校对一起整理周报」或 `/组队 draft,review 整理周报` 指定当前机器的伙伴，通过插件工具派活。跨机混选用 `POST /api/teams`。
+
 ## 状态快照
 
-App 前台每 2.4 秒读取一次，以 `generated_at` 识别新快照。断线时显示上次成功时间。快照还包含 `host`、`machines`、`partners`、`teams` 和可选的 `warning`。
+App 前台每 2.4 秒读取一次，以 `generated_at` 识别新快照。断线时显示上次成功时间。快照还包含 `host`、`machines`、`partners`、`teams` 和 `chat`。
 
 - 伙伴含 `id,label,machine,machine_id,status,reason,can_dispatch,checked_at`。状态为 `idle`、`busy`、`unavailable`、`offline`、`unknown` 或 `unconfigured`。选人看 `can_dispatch`，同一伙伴串行，不同伙伴并行。
 - 小组含 `id,title,status,created_at,branches,appends`。状态为 `running`、`delivered`、`accepted`、`stopped` 或 `failed`。
