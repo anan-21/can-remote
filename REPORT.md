@@ -1,66 +1,58 @@
-# Partner Deck 交付记录
+# 伙伴台 · 第二轮交付
 
-2026-12-20 · 本地 Git 仓库，分支 `main`。DSH 插件与安卓直连两条路径均在全新本地克隆中完成派活和验收。无远程仓库，未推送。
+2026-12-20 · 本地 `main` · 第一轮 `65b5024` 保留，第二轮实现与冒烟版本 **`f939b8b`**。证据与本报告随后单独提交，可用 `git log -1 --format=%h -- REPORT.md` 查回收提交。未建远程，未推送。
 
-## 克隆后怎么用
+## README 旅程原文
 
-拿到仓库地址后用 `git clone <仓库地址> partner-deck`。下面两组命令各自从克隆目录的上一级开始。
+git clone → 电脑装 DSH 插件 → 手机用伙伴台或 DSH Go 连回电脑 → 对话派活，在伙伴墙组队、看进度、验收。
 
-**DSH**　准备 DSH、Node.js 20+、pnpm。实测 Node 24.14.0、pnpm 11.14.0、DSH 0.1.5-rc.2。
+先装好 DSH、Node.js 20+ 和 pnpm，给 DSH 配好模型。把 `$REPO_URL` 换成仓库地址。
 
 ```sh
+git clone "$REPO_URL" partner-deck
 cd partner-deck
 dsh plugin --profile web add ./dsh-plugin
-```
-
-从仓库根目录执行 add，路径相对当前目录解析。进入插件目录再照抄会多找一层。本次 pnpm 将本地插件链接进 profile，请保留克隆目录。停止原来的 Web 进程后，在原工作目录重新运行下方命令。
-
-```sh
 dsh web
 ```
 
-问「谁有空？」或打开 [工作台](http://127.0.0.1:3087/)，按指引添加电脑或选择「只有这台」，组队、收结果、点「通过」。
+在**仓库根目录**装插件，别先进入 `dsh-plugin/`。已开 DSH Web 就重启它。想在别的项目工作，切到项目目录再运行 `dsh web`。
 
-**安卓**　APK 待发 Releases，当前可按[构建说明](android/README.md)运行 `./android/build.sh` 后安装。电脑使用 Node.js 20+。
+手机装伙伴台 APK（Releases 待发布，可[自行构建](android/README.md)）。电脑另开终端，在仓库根目录启动 host。
 
 ```sh
-cd partner-deck
 node host/host.mjs
 ```
 
-手机与电脑连同一可信 Wi-Fi 时直接扫终端二维码。跨网时两端分别安装 Tailscale，登录同一账号，粘贴终端对应的配对串。Tailscale 是独立软件。勿共享配对串，勿开放公网端口。
+手机扫终端二维码。已有 DSH Go 就用它自带的连接方式，免开 host。伙伴墙在伙伴台里。
 
-## 内容与修正
+同一可信 Wi-Fi 直接连。跨网请在手机和电脑**单独安装 Tailscale，登录同一账号**。它不在 App 内。伙伴台可粘贴终端的 Tailscale 配对串。
 
-- `dsh-plugin/` 基于 0.4.0，保留源码、语言包、工具和测试。根目录沿用插件的 MIT 许可。
-- `host/host.mjs` 单文件直连服务，`android/` 含源码及 ZXing 依赖和许可，`docs/PROTOCOL.md` 为直连协议。两种入口独立记账。
-- Codex 探测补了 `login status`。明确未登录显示不可用，证据不足显示未知，两者都不标可接活。探测不保留原始登录响应。
-- 远端首次连通才记 `last_online_at`。离线登记保持待连通，曾连通过的机器暂时离线不重置进度。单机用户可主动跳过。
-- 状态汇报将未配置伙伴合并成计数，去掉空闲和可接活的重复描述。三份 README 分别保留入口、插件用法、安卓构建。
-- 原插件只到待验收。补了页面「通过」、`workbench_accept` 和 `POST /api/teams/:id/accept`，验收只记账，不重新执行。
+## 第二轮改动
 
-## 冒烟证据
+- 安卓和 host 为 0.2.0。手机默认打开对话，顶部切配对电脑，输入框旁选执行机器。伙伴墙支持跨机组队、看分工、追加备注、叫停和验收。[APK 构建](android/README.md)产物在 `android/build/partnerdeck-debug.apk`，不进 Git。
+- `host/host.mjs` 负责配对和转发。[直连协议](docs/PROTOCOL.md)新增 `/api/chat`。手机和 DSH 共用插件账本。旧版独立 host 的历史未迁移。
+- `dsh-plugin/chat.mjs` 通过 DSH Web 的 `sessionController` 创建并续接手机专属会话。点名组队调用 `workbench_create_team`，查进度直接读账本。选 SSH 电脑时由该机 Agent CLI 回答，不回落到本机。
+- **旧插件包 0.4.0 含 Codex 未登录却显示空闲的问题，已作废，请勿分发。** 0.5.0 源码包含修复。`dsh-plugin/index.mjs` 探测 `codex login status`，明确未登录标不可用，无法确认标未知。第一轮源码已有此修复，本轮统一版本号。
 
-在全新临时目录用 `git clone --quiet --no-local "$PWD" "$LAB/partner-deck"` 克隆本地仓库。以下命令在克隆根目录运行。测试使用临时 HOME、DSH_HOME、工作台状态目录和空 CLI 配置。未使用原有 profile，未连接真实远程电脑。
+## 实测与证据
 
-| 路径 | 实测结果 |
-| --- | --- |
-| `dsh plugin --profile web add ./dsh-plugin` | 创建隔离 web profile，pnpm 链接成功。`dsh --profile web --dump-config` 出现 dsh-agent-workbench 层。 |
-| `dsh web --no-open --host 127.0.0.1 --port 0` | 真实 DSH 加载插件，工作台另用临时端口。页面及状态 API 正常，8 位内置伙伴，指引 1/3。Codex 返回登录未确认、不可接活。 |
-| DSH 工作台 API | 选择只有这台，登记两个本机回声伙伴，均回传 `DECK_DSH_OK`。小组从 running 到 done/awaiting_acceptance，验收后账本为 accepted，指引 3/3。 |
-| `node dsh-plugin/test/smoke.mjs` | SMOKE OK。覆盖登录三态、未配置汇总、离线未勾选、曾连通保留进度、追加、叫停和模拟 SSH。 |
-| `node host/host.mjs` | 在临时终端读到配对串和二维码，随机令牌文件权限 600。模拟手机用配对串令牌访问本机，ping 正常，无令牌 state 为 401，鉴权后看到 4 个伙伴。回声返回 `DECK_HOST_OK`，running → delivered → accepted，已落盘。 |
+从仓库根目录执行 `git clone --quiet --no-local "$PWD" "$LAB/partner-deck"`，在全新克隆中用临时 HOME、web profile、账本、工作区和端口测试。Node 24.14.0、pnpm 11.14.0、DSH 0.1.5-rc.2。未使用日常 profile 或远程设备。
 
-测试服务已停止。本轮验证到插件工具和 HTTP 接口。未调用付费模型验证对话触发，未在远程真机运行加入代码，未用安卓真机扫码或跨网实测。
+1. `dsh plugin --profile web add ./dsh-plugin` 退出码 0。后台运行 `dsh web --no-open --host 127.0.0.1 --port "$WEB_PORT"`，插件加载成功。
+2. `node host/host.mjs` 启动成功。API 客户端在内存解析终端配对串，走本机回环。ping 200，未认证 state 401，配对后 state 200。
+3. 手机 API 发「这次对话的代号是青柠。请只回复这个代号。」和「What was the code name we chose」，DSH 接本地 MLX 的 Qwen2.5-0.5B-Instruct，两次回复原文都是 **青柠**。
+4. 对话派给两个本机回声伙伴，原文「已派给 初稿、校对 · 整理周报」「整理周报 · 2/2 · 待验收」。通过后 host 和插件的任务 ID 一致，均已验收。测试服务已停止。
+
+[逐条原文](docs/CHAT-SMOKE.md) · [早先的安卓模拟器截图](docs/chat.png)。本次克隆验证走 API。未实测 DSH Go、安卓真机扫码、跨网或 SSH 真机对话。
 
 ## 脱敏与发布
 
-提交前运行 `node dsh-plugin/scripts/sanitize-check.mjs`，并核对工作树和暂存区全部 32 个文件及 ZXing JAR 内 332 项。检查文件名、个人标识、机器名、个人路径、域名、邮箱、网络地址、密钥材料和令牌形态，**命中 0 项**。监听及回环常量属于程序地址。Git 提交元数据使用中性占位身份，源码未写入邮箱。
+`node dsh-plugin/scripts/sanitize-check.mjs` 通过。全仓 35 个跟踪文件逐一比对暂存区与工作树，并扫描 ZXing JAR 内 332 项及本地调试 APK 内 14 项。人工核对新增对话源码、截图和实测记录。个人标识、机器名、个人路径、私有域名、实际设备 IP、邮箱、密钥材料及令牌 **0 命中**。监听和回环常量保留。Git 元数据使用中性占位身份。
 
-未纳入 APK、插件压缩包、签名文件、账本、配对令牌或 node_modules。插件加入密钥、host 令牌和安卓调试签名分别由使用者首次使用相关功能时在本地生成。
+配对令牌、加入电脑用的 SSH 密钥和安卓调试签名按需在使用者本机生成。仓库不含私有配置、账本、安装包或签名文件。
 
-推送前还需完成以下工作。
+推送前还剩两步，发布 APK 另一步。
 
-1. 换成维护者的公开提交身份，并用 `git commit --amend --reset-author --no-edit` 更新首次提交。
-2. 由维护者创建远程仓库，添加远程地址并推送 `main`。
-3. 选定持续维护的签名，验证安卓真机扫码、跨网和目标系统 SSH 加入后，发布 APK 并补上 Releases 链接。
+1. 确定仓库名和公开提交身份，统一替换本地历史中的占位身份，保留实现与证据的对应关系。
+2. 经授权创建远程仓库，添加远程地址，推送 `main`。
+3. 发布 APK 前固定签名并验证真机扫码和跨网连接，上传 Releases，补下载链接。
