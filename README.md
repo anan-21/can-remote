@@ -6,11 +6,11 @@ git clone → 电脑装 DSH 插件 → 手机用伙伴台或 DSH Go 连回电脑
 
 ## 连上电脑
 
-先装好 DSH、Node.js 20+ 和 pnpm，给 DSH 配好模型。把 `$REPO_URL` 换成仓库地址。
+先装好 DSH、Node.js 20+ 和 pnpm，给 DSH 配好模型。
 
 ```sh
-git clone "$REPO_URL" partner-deck
-cd partner-deck
+git clone https://github.com/anan-21/can-remote.git
+cd can-remote
 dsh plugin --profile web add ./dsh-plugin
 dsh web
 ```
