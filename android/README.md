@@ -1,6 +1,6 @@
 # 伙伴台 · Android
 
-Android 8.0+，包名 `app.partnerdeck`。APK 计划通过 Releases 分发，仓库只提供源码和构建依赖。
+Android 8.0+，包名 `app.partnerdeck`。APK 通过 [Releases](https://github.com/anan-21/can-remote/releases) 分发。
 
 ## 本地构建
 
@@ -11,6 +11,8 @@ Android 8.0+，包名 `app.partnerdeck`。APK 计划通过 Releases 分发，仓
 ```
 
 产物为 `android/build/partnerdeck-debug.apk`。可用 `PARTNERDECK_SIGN_DIR` 指定签名目录。默认首次构建会在 `android/.signing/` 生成调试签名。覆盖升级需沿用同一签名，请私下保管该目录。
+
+维护者可运行 `./android/build.sh --release`。脚本读取仓库外 `~/.local/share/can-remote-signing/` 下的 `partnerdeck.p12` 和 `pass`，生成 `android/build/partnerdeck-release.apk`。两个文件都缺失时回退到调试签名，产物仍为 `partnerdeck-debug.apk`。
 
 ## 连接电脑
 

@@ -1,39 +1,38 @@
 # 伙伴台 · Partner Deck
 
-像用 Muse 一样在手机上对话派活，服务器就是你自己的电脑。DSH、插件和 Agent 都在电脑上跑，无需云中继。
+**[下载伙伴台 v0.2.1 APK](https://github.com/anan-21/can-remote/releases/download/v0.2.1/PartnerDeck-v0.2.1.apk)** · Android 8.0+
 
-git clone → 电脑装 DSH 插件 → 手机用伙伴台或 DSH Go 连回电脑 → 对话派活，在伙伴墙组队、看进度、验收。
+用手机连自己的电脑，在伙伴墙组队、对话派活、看进度和验收。DSH、插件和 Agent 都在电脑上跑，无需云中继。
 
-## 连上电脑
+## 三步连上电脑
 
-先装好 DSH、Node.js 20+ 和 pnpm，给 DSH 配好模型。
+1. **在电脑上启动 DSH 和 host。** 先装好 DSH、Node.js 20+ 和 pnpm，给 DSH 配好模型。在仓库根目录安装插件并启动 DSH Web。
 
-```sh
-git clone https://github.com/anan-21/can-remote.git
-cd can-remote
-dsh plugin --profile web add ./dsh-plugin
-dsh web
-```
+   ```sh
+   git clone https://github.com/anan-21/can-remote.git
+   cd can-remote
+   dsh plugin --profile web add ./dsh-plugin
+   dsh web
+   ```
 
-在**仓库根目录**装插件，别先进入 `dsh-plugin/`。已开 DSH Web 就重启它。想在别的项目工作，切到项目目录再运行 `dsh web`。
+   手机和电脑连同一个可信 Wi-Fi，或各自安装 Tailscale 并加入同一个网络。另开终端，在仓库根目录运行下面的命令，把 `电脑IPv4` 换成电脑在所选网络上的 IPv4。终端会显示配对二维码。
 
-在 DSH 对话中可直接调用工作台工具。要打开伙伴墙网页，点击或复制 `dsh web` 本机终端打印的完整「工作台页面」链接。首次打开会建立浏览器会话。链接只供本人使用，插件重启后请使用终端的新链接。
+   ```sh
+   PARTNERDECK_BIND=电脑IPv4 node host/host.mjs
+   ```
 
-手机装伙伴台 APK（Releases 待发布，可自行构建）。电脑另开终端，在仓库根目录启动 host。默认只监听本机回环，适合本机测试。
+2. **在安卓手机上安装 APK。** 下载上方的安装包并打开安装。
+3. **扫码配对。** 打开伙伴台的配对页，扫电脑终端上的二维码，也可以粘贴配对串。保持电脑上的 `dsh web` 和 host 运行。
 
-```sh
-node host/host.mjs
-```
+**同一 Wi-Fi 直连是明文 HTTP。只在可信 Wi-Fi 或自己的 Tailscale 网络上使用，切勿映射到公网。配对凭据请保密，持有凭据的人可以在电脑上执行命令。** 真机扫码和跨网连接尚未验证。
 
-连实体手机时，在电脑和手机加入自己的 Tailscale 网络，把 `$PAIR_IP` 设为电脑的 Tailscale IPv4。也可以在可信私有 Wi-Fi 上将它设为电脑的该网卡 IPv4。host 只监听指定地址。在本机终端启动后，用手机扫终端二维码或粘贴配对串。
+## 电脑端补充
 
-```sh
-PARTNERDECK_BIND="$PAIR_IP" node host/host.mjs
-```
+已有 DSH Web 在运行时，安装插件后重启 DSH Web 使插件生效。想在别的项目工作，切到项目目录再运行 `dsh web`。
 
-**host 保留原有明文 HTTP 配对协议。只在自己的 Tailscale 网络或可信私有 Wi-Fi 上使用，切勿映射到公网。同一 Wi-Fi 上其他设备可能读到配对凭据，持有凭据即可在电脑上执行命令。** Tailscale 需单独安装，设备间流量由 WireGuard 加密。[Tailscale 加密说明](https://tailscale.com/docs/concepts/tailscale-encryption)
+在 DSH 对话中可直接调用工作台工具。要打开伙伴墙网页，使用 `dsh web` 本机终端打印的「工作台本机打开链接」。首次打开会建立浏览器会话。链接只供本人使用，插件重启后请使用终端的新链接。
 
-host 自动读取 `~/.dsh/agent-workbench/token.txt` 并认证转发。更换插件凭据路径时，在 DSH 和 host 两边设置同一个 `DSH_WORKBENCH_TOKEN_FILE`。如果用 `PARTNERDECK_HOME` 自定义 host 状态目录，也在 DSH 启动时设置相同目录，便于工作台识别并遮盖对应配对凭据。已有 DSH Go 可用它自带的连接方式。构建伙伴台 APK 见[安卓构建说明](android/README.md)。
+直接运行 `node host/host.mjs` 会监听本机回环，适合本机测试。host 自动读取 `~/.dsh/agent-workbench/token.txt` 并认证转发。更换插件凭据路径时，在 DSH 和 host 两边设置同一个 `DSH_WORKBENCH_TOKEN_FILE`。如果用 `PARTNERDECK_HOME` 自定义 host 状态目录，也在 DSH 启动时设置相同目录，便于工作台识别并遮盖配对凭据。已有 DSH Go 可用它自带的连接方式。自行构建见[安卓构建说明](android/README.md)。
 
 ## 说一句
 

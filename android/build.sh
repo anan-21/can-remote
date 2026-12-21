@@ -6,10 +6,32 @@ ROOT="$(pwd)"
 MAIN="$ROOT/app/src/main"
 OUT="$ROOT/build"
 SIGN="${PARTNERDECK_SIGN_DIR:-$ROOT/.signing}"
+RELEASE_SIGN="$HOME/.local/share/can-remote-signing"
 SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Library/Android/sdk}}"
 TOOLS="$SDK/build-tools/${BUILD_TOOLS_VERSION:-36.0.0}"
 PLATFORM="$SDK/platforms/android-36/android.jar"
 ZX="$ROOT/libs/zxing-core-3.5.3.jar"
+if [[ $# -gt 1 || ( $# -eq 1 && "$1" != --release ) ]]; then
+    echo "用法：./android/build.sh [--release]" >&2
+    exit 1
+fi
+KEYSTORE="$SIGN/debug.p12"
+PASSWORD_FILE="$SIGN/pass"
+KEY_ALIAS=partnerdeck-debug
+APK_NAME=partnerdeck-debug.apk
+if [[ "${1:-}" == --release ]]; then
+    if [[ -f "$RELEASE_SIGN/partnerdeck.p12" && -f "$RELEASE_SIGN/pass" ]]; then
+        KEYSTORE="$RELEASE_SIGN/partnerdeck.p12"
+        PASSWORD_FILE="$RELEASE_SIGN/pass"
+        KEY_ALIAS=partnerdeck
+        APK_NAME=partnerdeck-release.apk
+    elif [[ ! -e "$RELEASE_SIGN/partnerdeck.p12" && ! -e "$RELEASE_SIGN/pass" ]]; then
+        echo "未找到本机发布签名，改用调试签名。" >&2
+    else
+        echo "本机发布签名不完整，请检查 keystore 和密码文件。" >&2
+        exit 1
+    fi
+fi
 if [[ -z "${JAVA_HOME:-}" && -x /usr/libexec/java_home ]]; then
     export JAVA_HOME="$(/usr/libexec/java_home -v 17)"
 fi
@@ -37,19 +59,19 @@ cp "$ROOT/libs/ZXING-LICENSE.txt" "$ROOT/libs/ZXING-NOTICE.txt" "$TMP/META-INF"
 "$TOOLS/zipalign" -f 4 "$TMP/base.apk" "$TMP/aligned.apk"
 
 # Each checkout owns its local debug identity. Keep it to install later updates.
-(
-    umask 077
-    mkdir -p "$SIGN"
-    if [[ ! -e "$SIGN/debug.p12" ]]; then
-        if [[ ! -s "$SIGN/pass" ]]; then openssl rand -hex 18 > "$SIGN/pass"; fi
-        keytool -genkeypair -alias partnerdeck-debug -keyalg RSA -keysize 2048 \
-            -storetype PKCS12 -keystore "$SIGN/debug.p12" -storepass:file "$SIGN/pass" \
+if [[ "$KEY_ALIAS" == partnerdeck-debug && ! -e "$KEYSTORE" ]]; then
+    (
+        umask 077
+        mkdir -p "$SIGN"
+        if [[ ! -s "$PASSWORD_FILE" ]]; then openssl rand -hex 18 > "$PASSWORD_FILE"; fi
+        keytool -genkeypair -alias "$KEY_ALIAS" -keyalg RSA -keysize 2048 \
+            -storetype PKCS12 -keystore "$KEYSTORE" -storepass:file "$PASSWORD_FILE" \
             -validity 10000 -dname 'CN=Partner Deck Debug,O=Android,C=CN' -noprompt
-    fi
-)
-"$TOOLS/apksigner" sign --ks "$SIGN/debug.p12" --ks-pass "file:$SIGN/pass" \
-    --ks-key-alias partnerdeck-debug --v4-signing-enabled false \
-    --out "$TMP/partnerdeck-debug.apk" "$TMP/aligned.apk"
-mv "$TMP/partnerdeck-debug.apk" "$OUT/partnerdeck-debug.apk"
-printf 'APK → %s\n' "$OUT/partnerdeck-debug.apk"
+    )
+fi
+"$TOOLS/apksigner" sign --ks "$KEYSTORE" --ks-pass "file:$PASSWORD_FILE" \
+    --ks-key-alias "$KEY_ALIAS" --v4-signing-enabled false \
+    --out "$TMP/$APK_NAME" "$TMP/aligned.apk"
+mv "$TMP/$APK_NAME" "$OUT/$APK_NAME"
+printf 'APK → %s\n' "$OUT/$APK_NAME"
 
