@@ -14,6 +14,6 @@ Android 8.0+，包名 `app.partnerdeck`。APK 计划通过 Releases 分发，仓
 
 ## 连接电脑
 
-先按[首页](../README.md)安装 0.5.0 插件并启动 DSH Web，另开终端从仓库根目录运行 `node host/host.mjs`。同一可信 Wi-Fi 下直接扫码。跨网时，手机和电脑需单独安装 Tailscale 并登录同一账号，在 App 粘贴终端的 Tailscale 配对串。
+先安装 0.5.1 插件并启动 DSH Web，再按[首页的连接步骤](../README.md)启动 0.2.1 host。手机和电脑在同一可信 Wi-Fi 下可以扫码。跨网时，两端需单独安装 Tailscale 并登录同一账号，在 App 粘贴终端的配对串。
 
 扫码使用随仓库提供的 ZXing Core 3.5.3，见 [Apache 2.0 许可](libs/ZXING-LICENSE.txt) 和[来源说明](libs/ZXING-NOTICE.txt)。[直连协议](../docs/PROTOCOL.md)

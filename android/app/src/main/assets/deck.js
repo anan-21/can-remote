@@ -100,7 +100,7 @@ function pairPage() {
     <div class="welcome">
       <img src="pair.svg" alt="">
       <h1>连接你的电脑</h1>
-      <p>同一 Wi-Fi 或 Tailscale</p>
+      <p>同一可信 Wi-Fi 或 Tailscale</p>
       ${btn('scan',icon('scan')+'扫码配对','primary full')}
       <div class="or">或</div>
       <form id="paste" class="paste" autocomplete="off">
@@ -110,7 +110,7 @@ function pairPage() {
       <div id="pairNote" class="pairNote" role="alert"></div>
       ${btn('manual','手动输入','plain full')}
     </div>
-    ${btn('help',icon('terminal')+' node host/host.mjs','how full')}
+    ${btn('help',icon('terminal')+'电脑端启动方法','how full')}
   </div>`;
 }
 function manual() {
@@ -330,19 +330,19 @@ function renderChat() {
   for(const el of page.querySelectorAll('#send,[data-do="ask"]')) el.disabled=blocked;
   chatPartners();
   const history=(chat?.messages||[]).filter(m=>(m.machine_id||'')===machine);
-  if(posting?.machine_id===machine) history.push({role:'user',text:posting.text,status:'sending'});
+  if(posting?.machine_id===machine) history.push({role:'user',status:'sending'});
   let html=history.map(m=>{
     const mine=m.role==='user', failed=m.status==='failed';
     const wait=m.status==='running'&&!mine&&!m.text;
     const caption=failed?'失败':m.status==='sending'?'发送中…':mine?'':m.backend||backend;
     return `<div class="turn ${mine?'mine':'theirs'}${failed?' failed':''}">
       ${caption?'<small>'+esc(caption)+'</small>':''}
-      <div class="bubble wrap" title="${esc(clock(m.at))}">${wait?'<span class="thinking" aria-label="正在回复"><i></i><i></i><i></i></span>':esc(m.text||'暂无回复')}</div></div>`;
+      ${m.status==='sending'?'':`<div class="bubble wrap" title="${esc(clock(m.at))}">${wait?'<span class="thinking" aria-label="正在回复"><i></i><i></i><i></i></span>':esc(m.text||'暂无回复')}</div>`}</div>`;
   }).join('');
   if(!html) {
     const title=!state?(error||'连接中…'):old()?'连接已中断':'今天想做什么？';
     const subtitle=route?.available===false?'聊天不可用 · 可查进度':backend;
-    html=`<div class="start">${icon('chat')}<h1>${title}</h1>
+    html=`<div class="start">${icon('chat')}<h1>${esc(title)}</h1>
       ${subtitle?'<small>'+esc(subtitle)+'</small>':''}</div>`;
   }
   const thread=$('thread');
@@ -352,8 +352,8 @@ function renderChat() {
   }
 }
 async function sendMessage(quick) {
-  const input=$('message'), text=quick||val('message');
-  if(!text) return input.focus();
+  const input=$('message'), text=quick||input.value;
+  if(!text.trim()) return input.focus();
   if(posting||!state?.chat||old())return;
   if(machine&&!state.machines?.some(m=>m.id===machine)) return machineSheet();
   const on=epoch, body={text,machine_id:machine};
@@ -509,24 +509,24 @@ function choose(id) {
 }
 function saveDraft(){
   if(dialog==='review') {
-    draft=val('title');
-    layer.querySelectorAll('[data-job]').forEach(el=>jobs.set(el.dataset.job,el.value.trim()));
+    draft=$('title').value;
+    layer.querySelectorAll('[data-job]').forEach(el=>jobs.set(el.dataset.job,el.value));
   }
 }
 function review(fromInput=false) {
   if(!state||old()) return toast('请先连接电脑');
   if(fromInput) {
-    draft=val('goal');
-    if(!selected.size&&draft) assign(draft);
+    draft=$('goal').value;
+    if(!selected.size&&draft.trim()) assign(draft);
   }
   const people=[...selected].map(who).filter(Boolean);
   const fields=people.map(p=>`<div class="team-label between"><div class="flex grow">${mark(p)}<b class="ellipsis">${esc(p.label)}</b><small class="ellipsis">${esc(p.machine)}</small></div>
       ${btn('remove',icon('close'),'plain',p.id,'移出团队')}</div>
-      <textarea class="assign" rows="2" maxlength="12000" data-job="${esc(p.id)}" placeholder="与目标相同">${esc(jobs.get(p.id)||'')}</textarea>`).join('');
+      <textarea class="assign" rows="2" maxlength="12000" data-job="${esc(p.id)}" placeholder="与目标相同">\n${esc(jobs.get(p.id)||'')}</textarea>`).join('');
   const more=(state?.partners||[]).filter(p=>!selected.has(p.id)&&p.can_dispatch).map(p=>
     btn('join',mark(p)+'<span class="grow ellipsis">'+esc(p.label)+' · '+esc(p.machine)+'</span>'+icon('add'),'line',p.id)).join('');
   sheet('review','组队 · '+people.length,`<form id="reviewForm">
-    <label for="title">目标</label><textarea id="title" rows="2" maxlength="4000" placeholder="想让伙伴做什么？">${esc(draft)}</textarea>
+    <label for="title">目标</label><textarea id="title" rows="2" maxlength="4000" placeholder="想让伙伴做什么？">\n${esc(draft)}</textarea>
     ${fields}
     ${more?'<details '+(people.length?'':'open')+'><summary>添加伙伴</summary><div class="list mt">'+more+'</div></details>':people.length?'':'<p class="mt">暂无可用伙伴，请在电脑配置 CLI 或添加自定义伙伴。</p>'}
     </form>`,btn('dispatch','就这样派','primary full'));
@@ -565,10 +565,13 @@ async function mutate(path,body,callback,method='POST') {
 }
 function dispatch(){
   saveDraft();
-  if(!draft){$('title').focus();return toast('写一句目标');}
+  if(!draft.trim()){$('title').focus();return toast('写一句目标');}
   if(!selected.size) return toast('请选择伙伴');
   if(old()) return toast('连接中断，恢复后再派');
-  const branches=[...selected].map(id=>({partner_id:id,task:jobs.get(id)||draft}));
+  const branches=[...selected].map(id=>{
+    const task=jobs.get(id);
+    return {partner_id:id,task:task?.trim()?task:draft};
+  });
   return mutate('teams',{title:draft,branches},r=>{
     selected.clear(); jobs.clear(); draft=''; $('goal').value='';
     detail(r.team.id); toast('已受理');
@@ -579,8 +582,8 @@ function dispatch(){
 async function act(action,id) {
   switch(action) {
     case 'close':case 'back':return back();
-    case 'help':return sheet('help','连接电脑',`<h3>01　电脑</h3><p>在仓库根目录安装插件，重启 DSH 后另开终端运行 host。</p><pre>dsh plugin --profile web add ./dsh-plugin\nnode host/host.mjs</pre>
-      <h3 class="mt">02　手机</h3><p>同一 Wi-Fi 直接扫码。跨网时两端单独安装 Tailscale，登录同一账号，粘贴对应配对串。</p>
+    case 'help':return sheet('help','连接电脑',`<h3>01　电脑</h3><p>在仓库根目录安装插件并启动 DSH Web。另开终端运行 host，将下方地址替换为电脑在可信 Wi-Fi 或 Tailscale 上的 IPv4 地址。</p><pre>dsh plugin --profile web add ./dsh-plugin\nPARTNERDECK_BIND=电脑网络地址 node host/host.mjs</pre>
+      <h3 class="mt">02　手机</h3><p>同一可信 Wi-Fi 下直接扫码。跨网时两端单独安装 Tailscale，登录同一账号，粘贴对应配对串。</p>
       <h3 class="mt">03　对话</h3><p>在对话里派活，到伙伴墙看结果。配对串请保密。</p>`);
     case 'talk':return showWall(false);
     case 'wall':return showWall(true);
@@ -654,8 +657,8 @@ function onForm(id) {
     case 'compose':return review(true);
     case 'reviewForm':return dispatch();
     case 'appendForm':{
-      const key=focusId, text=val('addition');
-      if(!text) return toast('请写下追加要求');
+      const key=focusId, text=$('addition').value;
+      if(!text.trim()) return toast('请写下追加要求');
       return mutate('teams/'+key+'/append',{text},r=>{detail(key);toast(r.note||'已追加');});
     }
     case 'remoteForm':return mutate('machines',{name:val('remoteName'),ssh_target:val('target'),port:val('sshPort'),key_path:val('keyPath')},()=>{

@@ -1,6 +1,6 @@
 # Agent 工作台 · DSH 插件
 
-在仓库根目录（本目录的上一级）执行 `dsh plugin --profile web add ./dsh-plugin`。重启 `dsh web`，打开 [本机工作台](http://127.0.0.1:3087/) 或直接在 DSH 对话里说话。
+在仓库根目录（本目录的上一级）执行 `dsh plugin --profile web add ./dsh-plugin`，再启动 `dsh web`。从 DSH 启动日志打开「工作台本机打开链接」，或直接在 DSH 对话里说话。链接含进程内生成的浏览器凭据，请勿分享。页面会自动换取同源会话 cookie 并清除地址中的凭据，之后正常使用和刷新即可。只访问工作台端口会看到打开指引。
 
 | 你说 | 插件做什么 |
 | --- | --- |
@@ -13,4 +13,6 @@
 
 加入代码会在另一台电脑启用 SSH、安装本机生成的公钥。只在自己的电脑上执行，把末尾 `WORKBENCH_JOIN` 一行交回插件。已有 SSH 免密登录可直接用别名。
 
-默认只监听本机，状态放在 `~/.dsh/agent-workbench/`。指定项目目录用 `DSH_WORKBENCH_WORKSPACE`，更换端口用 `DSH_WORKBENCH_PORT`。自定义伙伴接收命令数组，任务替换 `{prompt}` 或走标准输入。
+默认只监听回环，状态放在 `~/.dsh/agent-workbench/`。插件在同目录生成 HTTP 服务凭据 `token.txt`（权限 `0600`）。host 自动读取它，`DSH_WORKBENCH_TOKEN_FILE` 可为两端指定同一个替代路径。所有插件 API 都要鉴权。回环之外只接受明确配置的绑定主机名或 IP，浏览器请求的 Origin 必须与页面一致。插件使用明文 HTTP，非回环绑定仅限 Tailscale 或可信 Wi-Fi。
+
+指定项目目录用 `DSH_WORKBENCH_WORKSPACE`，更换端口用 `DSH_WORKBENCH_PORT`。自定义伙伴接收命令数组，任务替换 `{prompt}` 或走标准输入。

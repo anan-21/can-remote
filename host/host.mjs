@@ -5,12 +5,18 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as crypto from 'node:crypto';
 import { createServer } from 'node:http';
+import { isIPv4 } from 'node:net';
 
-const version = '0.2.0';
+const version = '0.2.1';
 const dir = path.resolve(process.env.PARTNERDECK_HOME || process.env.PARTNERDECK_DIR || path.join(os.homedir(), '.partnerdeck'));
 const host = { name: (process.env.PARTNERDECK_NAME || os.hostname()).replace(/[\x00-\x1f\x7f]/g, '').slice(0,80), version };
 const port = Number(process.env.PARTNERDECK_PORT || process.env.PORT || 3088);
-const stamp = () => new Date().toISOString();
+const bind = process.env.PARTNERDECK_BIND || '127.0.0.1';
+const isTailscale = ip => /^100\./.test(ip) && Number(ip.split('.')[1]) >= 64 && Number(ip.split('.')[1]) < 128;
+const isPrivate = ip => /^(192\.168\.|10\.|172\.(1[6-9]|2[0-9]|3[01])\.)/.test(ip);
+if (bind !== '127.0.0.1' && (!isIPv4(bind) || (!isPrivate(bind) && !isTailscale(bind)))) {
+  throw Error('PARTNERDECK_BIND 只能填 127.0.0.1、可信 Wi-Fi 或 Tailscale 的本机 IPv4 地址');
+}
 const secretPath = path.join(dir, 'token.txt');
 process.umask(0o077);
 fs.mkdirSync(dir, {recursive:true, mode:0o700});
@@ -20,11 +26,36 @@ if (!fs.existsSync(secretPath)) {
 fs.chmodSync(secretPath,0o600);
 const token = fs.readFileSync(secretPath, 'utf8').trim();
 if (!/^[a-zA-Z0-9._~-]{20,256}$/.test(token)) throw Error('token.txt 格式无效，请恢复原文件或移走后重新配对');
-const bearer = Buffer.from('Bearer ' + token);
+const digest = text => crypto.createHash('sha256').update(text).digest();
+const bearer = digest('Bearer ' + token);
 function authorized(req) {
-  const input = Buffer.from(req.headers.authorization || '');
-  return input.length === bearer.length && crypto.timingSafeEqual(input, bearer);
+  return crypto.timingSafeEqual(digest(req.headers.authorization || ''), bearer);
 }
+
+const authFailures = new Map();
+const authWindowMs = 60_000;
+const maxAuthFailures = 5;
+const maxFailureSources = 1024;
+function retryAfterAuthFailure(peer) {
+  const now = performance.now();
+  for (const [peer, failure] of authFailures) {
+    if (failure.until > now) break;
+    authFailures.delete(peer);
+  }
+  const failure = authFailures.get(peer);
+  if (failure?.count >= maxAuthFailures) return Math.ceil((failure.until - now) / 1000);
+  if (!failure && authFailures.size >= maxFailureSources) {
+    const oldest = authFailures.values().next().value;
+    return Math.ceil((oldest.until - now) / 1000);
+  }
+  return 0;
+}
+function recordAuthFailure(peer) {
+  const failure = authFailures.get(peer);
+  if (failure) failure.count++;
+  else authFailures.set(peer, { count: 1, until: performance.now() + authWindowMs });
+}
+
 function clean(value) {
   return String(value ?? '').split(token).join('[已隐藏]')
     .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g,'')
@@ -40,7 +71,7 @@ function reject(message, code=400) {
 }
 function field(s, title, max=12000) {
   if(typeof s !== 'string' || !s.trim() || s.includes('\0') || s.length > max) reject('请检查' + title);
-  return clean(s.trim());
+  return s;
 }
 
 // QR Model 2, byte mode. V6–9/L use exactly two equal Reed–Solomon blocks.
@@ -155,15 +186,29 @@ if (!Number.isInteger(workbenchPort) || workbenchPort < 1 || workbenchPort > 655
   throw Error('请检查 DSH_WORKBENCH_PORT，它须与手机配对端口不同');
 }
 const workbench = 'http://127.0.0.1:' + workbenchPort;
+const workbenchTokenFile = process.env.DSH_WORKBENCH_TOKEN_FILE || path.join(os.homedir(), '.dsh', 'agent-workbench', 'token.txt');
 const disconnected = '连不上本机工作台，请启动 dsh web 并检查插件端口';
+const workbenchAuthError = '工作台认证失败，请检查 DSH_WORKBENCH_TOKEN_FILE 和插件版本';
+
+function workbenchAuthorization() {
+  let token;
+  try {
+    token = fs.readFileSync(workbenchTokenFile, 'utf8').trim();
+  } catch {
+    reject('未找到工作台凭据，请启动 dsh web 并检查 DSH_WORKBENCH_TOKEN_FILE', 503);
+  }
+  if (!/^[a-zA-Z0-9._~-]{20,256}$/.test(token)) reject(workbenchAuthError, 503);
+  return 'Bearer ' + token;
+}
 
 async function callWorkbench(endpoint, body) {
+  const authorization = workbenchAuthorization();
   let response, result;
   try {
     response = await fetch(workbench + '/api/' + endpoint, {
       method: body === undefined ? 'GET' : 'POST',
       redirect: 'error',
-      headers: {'Content-Type':'application/json', 'X-Partner-Deck':'1'},
+      headers: {'Content-Type':'application/json', 'X-Partner-Deck':'1', Authorization:authorization},
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(endpoint === 'probe' ? 16000 : 5500),
     });
@@ -173,7 +218,7 @@ async function callWorkbench(endpoint, body) {
     reject(disconnected, 503);
   }
   if (response.status === 401 || response.status === 403)
-    reject('请确认工作台插件在本机回环地址运行', 503);
+    reject(workbenchAuthError, 503);
   if (response.status >= 500) reject(disconnected, 503);
   if (!response.ok || result?.error) {
     const message = result?.error || '工作台未完成请求，请检查插件版本';
@@ -225,7 +270,7 @@ function chat(data) {
     ...info(data),
     backends:Object.fromEntries(Object.entries(data.backends || {}).map(([id, route]) => [id, info(route)])),
     messages:data.messages.map(m => ({
-      id:m.id, role:m.role, text:display(m.text), at:m.at, machine_id:m.machine_id || '',
+      id:m.id, role:m.role, text:display(m.text).slice(0,24000), at:m.at, machine_id:m.machine_id || '',
       status:m.status, backend:display(m.backend),
     })),
   };
@@ -234,19 +279,19 @@ function snapshot(s) {
   if (!s.meta?.generated_at || !Array.isArray(s.agents) || !Array.isArray(s.teams))
     reject('工作台版本不匹配，请更新插件并重启 DSH', 503);
   return {
-    generated_at:s.meta.generated_at, host, partners:s.agents.map(partner), machines:s.machines.map(machine),
+    generated_at:s.meta.generated_at, host:{...host, name:display(host.name)}, partners:s.agents.map(partner), machines:s.machines.map(machine),
     teams:s.teams.map(team), chat:chat(s.chat),
   };
 }
 function identifier(value, title, remote=false) {
-  const id = field(value, title, 600);
+  const id = field(value, title, 600).trim();
   const valid = remote ? /^[\w-]+(?:\/[\w-]+)?$/ : /^[\w-]+$/;
   if (!valid.test(id)) reject('请检查' + title);
   return id;
 }
 function agentInput(input) {
   const id = identifier(input.id, '伙伴编号').toLowerCase();
-  const label = field(input.label, '伙伴名称', 96);
+  const label = field(input.label, '伙伴名称', 96).trim();
   if (id.length > 64 || id.startsWith('-') || id.endsWith('-') ||
       Object.hasOwn(Object.prototype,id) || /[\x00-\x1f\x7f]/.test(label)) reject('请检查伙伴编号或名称');
   const command = input.command;
@@ -259,8 +304,8 @@ function agentInput(input) {
   return {id, label, command};
 }
 function machineInput(input) {
-  const label = field(input.name, '电脑名称', 96);
-  const target = field(input.ssh_target, 'SSH 地址', 255);
+  const label = field(input.name, '电脑名称', 96).trim();
+  const target = field(input.ssh_target, 'SSH 地址', 255).trim();
   if (!/^(?:[a-zA-Z0-9][\w.-]*@)?[a-zA-Z0-9][\w.-]*$/.test(target)) reject('请填 SSH 别名或 用户@主机，端口单独填写');
   const m = {id:'machine_' + crypto.randomBytes(9).toString('hex'), label, target};
   if (input.port != null && input.port !== '') {
@@ -269,7 +314,7 @@ function machineInput(input) {
     m.port = Number(input.port);
   }
   if (input.key_path) {
-    let key = field(input.key_path,'本机 SSH 密钥文件路径',2048);
+    let key = field(input.key_path,'本机 SSH 密钥文件路径',2048).trim();
     if (key.startsWith('~/')) key = path.resolve(os.homedir(),key.slice(2));
     if (!path.isAbsolute(key) || /[\r\n]|-----BEGIN|PRIVATE KEY|^ssh-(rsa|ed25519)/i.test(key))
       reject('只填本机密钥文件路径');
@@ -343,15 +388,22 @@ async function readBody(req) {
   reject('需要 JSON 对象');
 }
 const server=createServer(async (req,res)=>{
-  function send(status,data) {
+  function send(status,data,headers={}) {
     if(res.destroyed||res.headersSent) return;
-    res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
-    res.end(JSON.stringify(data));
+    res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...headers});
+    res.end(JSON.stringify(data).replaceAll(token,'[已隐藏]'));
   }
   try {
     const url=req.url.split('?')[0];
-    if(req.method==='GET' && url==='/api/ping') return send(200,{ok:true,...host,time:stamp()});
-    if(!authorized(req)) return send(401,{ok:false,error:'unauthorized'});
+    if(req.method==='GET' && url==='/api/ping') return send(200,{ok:true,version});
+    if (!req.headers.authorization) return send(401,{ok:false,error:'unauthorized'});
+    const peer = req.socket.remoteAddress;
+    const retryAfter = retryAfterAuthFailure(peer);
+    if (retryAfter) return send(429,{ok:false,error:'配对失败次数过多，请稍后重试'},{'Retry-After':retryAfter});
+    if(!authorized(req)) {
+      recordAuthFailure(peer);
+      return send(401,{ok:false,error:'unauthorized'});
+    }
     if(closing) return send(503,{ok:false,error:'电脑端正在退出'});
     const body=req.method==='POST'?await readBody(req):{};
     send(200,await route(req.method,url,body));
@@ -364,32 +416,28 @@ server.on('error',e=>{
   process.exitCode=1;
 });
 function intro() {
-  console.log('\n  伙伴台  /  Partner Deck  '+version+'    ·    '+host.name);
-  console.log('  1  保持 dsh web 和本窗口开启，手机与电脑连同一可信网络或 Tailscale');
-  console.log('  2  手机安装「伙伴台」，打开配对页');
-  console.log('  3  扫下方二维码，或复制配对串。仅限本人使用，勿转发、截图或映射到公网。');
-  const ips=[...new Set(Object.values(os.networkInterfaces()).flat()
-    .filter(n=>n && n.family==='IPv4' && !n.internal && !n.address.startsWith('169.254.')).map(n=>n.address))];
-  const tail=ip=>/^100\./.test(ip)&&Number(ip.split('.')[1])>=64&&Number(ip.split('.')[1])<128;
-  const rank=ip=>/^(192\.168\.|10\.|172\.(1[6-9]|2[0-9]|3[01])\.)/.test(ip)?0:tail(ip)?1:2;
-  ips.sort((a,b)=>rank(a)-rank(b));
-  if(!ips.length) ips.push('127.0.0.1');
-  const link=ip=>'partnerdeck://pair?'+new URLSearchParams({host:ip,port:String(port),token,name:host.name}).toString();
-  for(const ip of ips) {
-    console.log('\n  '+(tail(ip)?'Tailscale':ip==='127.0.0.1'?'仅本机': '直连')+'    http://'+ip+':'+port);
-    if(process.stdout.isTTY) console.log(link(ip));
-  }
+  const actualPort = server.address().port;
+  const name = display(host.name);
+  const local = bind === '127.0.0.1';
+  const link = 'partnerdeck://pair?' + new URLSearchParams({host:bind,port:String(actualPort),token,name}).toString();
+  console.log('\n  伙伴台  /  Partner Deck  '+version+'    ·    '+name);
+  console.warn('  【安全警告】伙伴台使用明文 HTTP。仅限本机、自己的 Tailscale 网络或可信 Wi-Fi，切勿开放公网端口。');
+  console.warn('  可信 Wi-Fi 上的其他设备仍可能监听配对令牌。持有令牌即可派活并执行电脑命令。外出或跨网请使用 Tailscale。');
+  if (local) console.log('  当前仅监听本机。连接实体手机时，请用 PARTNERDECK_BIND 指定电脑的可信 Wi-Fi 或 Tailscale IPv4。');
+  console.log('  保持 dsh web 和本窗口开启。在手机配对页扫码或粘贴配对串。请勿转发或截图。');
+  console.log('\n  '+(local?'仅本机':isTailscale(bind)?'Tailscale':'可信 Wi-Fi')+'    http://'+bind+':'+actualPort);
   if(!process.stdout.isTTY) {
     console.log('  非交互模式已隐藏配对串，请在本人终端运行以配对。'); return;
   }
-  const code=String(crypto.createHash('sha256').update(token).digest().readUInt32BE(0)%1000000).padStart(6,'0');
+  console.log(link);
+  const code=String(digest(token).readUInt32BE(0)%1000000).padStart(6,'0');
   console.log('\n  配对码  '+code+'  ·  仅供核对  ·  Ctrl+C 退出\n');
-  const qr=pairingQR(link(ips[0]));
-  if(qr) console.log('  扫码连接 '+ips[0]+'\n'+qr);
+  const qr=pairingQR(link);
+  if(qr) console.log('  扫码连接 '+bind+'\n'+qr);
 }
 
 let closing=false;
-server.listen(port,'0.0.0.0',intro);
+server.listen(port,bind,intro);
 function shutdown() {
   if (closing) return;
   closing=true;

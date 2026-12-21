@@ -32,10 +32,12 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { generateKeyPairSync, randomBytes, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
+import { isIP } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { PAGE_HTML } from './page.mjs';
+import { LAUNCH_HTML, PAGE_HTML } from './page.mjs';
 import { createPhoneChat } from './chat.mjs';
+import { readLocalHostToken, redactText } from './presentation.mjs';
 
 export const name = 'agent-workbench';
 export const inject = ['tools'];
@@ -156,7 +158,7 @@ class Ledger {
     fs.renameSync(tmp, this.file);
   }
   event(type, detail) {
-    this.data.events.push({ at: nowIso(), type, detail });
+    this.data.events.push({ at: nowIso(), type, detail: redactText(detail, [readLocalHostToken()]) });
     if (this.data.events.length > 500) this.data.events = this.data.events.slice(-500);
   }
 }
@@ -859,26 +861,28 @@ export function createWorkbench({ stateDir = defaultStateDir(), workspace = '', 
   }
 
   function createTeam({ title, goal, members, tasks = [] }) {
-    if (!title?.trim()) throw new Error('title 不能空');
+    if (typeof title !== 'string' || !title.trim() || title.includes('\0')) throw new Error('title 不能为空或含 NUL');
     if (!Array.isArray(members) || members.length === 0) throw new Error('members 至少选一个伙伴');
+    if (typeof goal === 'string' && goal.includes('\0')) throw new Error('请检查目标');
+    if (!Array.isArray(tasks) || tasks.some(task => typeof task === 'string' && task.includes('\0'))) throw new Error('请检查分工');
     const branches = members.map((memberId, i) => {
       const agent = agentById(memberId);
       if (!agent) throw new Error(`没有这个伙伴：${memberId}（先探测或登记）`);
       return {
         id: uid('br'), agentId: memberId, label: agent.label,
-        task: typeof tasks[i] === 'string' ? tasks[i].trim() : '',
+        task: typeof tasks[i] === 'string' && tasks[i].trim() ? tasks[i] : '',
         machineId: agent.machineId || null, machineLabel: agent.machineLabel || '本机',
         status: 'pending', substate: null, notes: [], output_tail: '',
         started_at: null, finished_at: null, exit_code: null,
       };
     });
     const team = {
-      id: uid('team'), title: title.trim(), goal: (goal || '').trim(),
+      id: uid('team'), title, goal: typeof goal === 'string' ? goal : '',
       status: 'draft', substate: null, branches,
       created_at: nowIso(), updated_at: nowIso(),
     };
     ledger.data.teams.unshift(team);
-    ledger.event('team.create', `${team.id} ${team.title}`);
+    ledger.event('team.create', team.id);
     ledger.save();
     return team;
   }
@@ -995,10 +999,14 @@ export function createWorkbench({ stateDir = defaultStateDir(), workspace = '', 
     ledger.save();
 
     let out = '';
-    const onData = (d) => { out = tail(out + d.toString()); branch.output_tail = out; };
+    const logSecrets = [readLocalHostToken()];
+    const onData = (d) => {
+      out = tail(out + d.toString());
+      branch.output_tail = redactText(out, logSecrets);
+    };
     child.stdout?.on('data', onData);
     child.stderr?.on('data', onData);
-    child.on('error', (err) => { out = tail(out + `\n[启动失败] ${err.message}`); branch.output_tail = out; });
+    child.on('error', (err) => onData(`\n[启动失败] ${err.message}`));
     child.on('close', (code) => {
       running.delete(branch.id);
       branch.exit_code = code;
@@ -1084,18 +1092,18 @@ export function createWorkbench({ stateDir = defaultStateDir(), workspace = '', 
   function appendToTeam(teamId, message, agentId = '', recordOnly = false) {
     const team = teamById(teamId);
     if (!team) throw new Error(`没有这个小组：${teamId}`);
-    if (!message?.trim()) throw new Error('追加内容不能空');
+    if (typeof message !== 'string' || !message.trim() || message.includes('\0')) throw new Error('追加内容不能为空或含 NUL');
     const targets = agentId ? team.branches.filter((b) => b.agentId === agentId) : team.branches;
     if (targets.length === 0) throw new Error(`小组里没有这个伙伴：${agentId}`);
     const results = [];
     for (const branch of targets) {
-      branch.notes.push({ at: nowIso(), text: message.trim() });
+      branch.notes.push({ at: nowIso(), text: message });
       if (recordOnly || branch.status === 'running') {
         // Generic CLIs cannot take mid-run input; the note is on the ledger
         // and rides along on the next dispatch. Say so, don't pretend.
         results.push({ agentId: branch.agentId, delivered: 'queued', note: '正在跑，追加已记下，下次派活带上；想立刻生效先叫停再派' });
       } else {
-        dispatchBranch(team, branch, message.trim());
+        dispatchBranch(team, branch, message);
         results.push({ agentId: branch.agentId, delivered: 'redispatched', note: '已带着追加内容重新派活' });
       }
     }
@@ -1176,53 +1184,151 @@ export function createWorkbench({ stateDir = defaultStateDir(), workspace = '', 
 }
 
 // ---------------------------------------------------------------------------
-// HTTP server: workbench page + JSON API. Loopback by default; a non-loopback
-// bind (phone on the same Wi-Fi) requires a token kept in the state dir.
+// HTTP server: authenticated workbench page and JSON API on every binding.
 // ---------------------------------------------------------------------------
-const isLoopback = (host) => ['127.0.0.1', '::1', 'localhost'].includes(host);
+const LOOPBACK_HOSTS = ['127.0.0.1', '::1', 'localhost'];
+const isLoopback = (host) => LOOPBACK_HOSTS.includes(host) || host === '::ffff:127.0.0.1';
+const urlHost = (host) => isIP(host) === 6 ? `[${host}]` : host;
+const authority = (host, port) => `${urlHost(host)}${port === 80 ? '' : `:${port}`}`;
+const defaultTokenFile = () => process.env.DSH_WORKBENCH_TOKEN_FILE || path.join(defaultStateDir(), 'token.txt');
 
-export function ensureToken(stateDir) {
-  const file = path.join(stateDir, 'token.txt');
+function readToken(file) {
+  const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
+  const fd = fs.openSync(file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
   try {
-    const existing = fs.readFileSync(file, 'utf8').trim();
-    if (existing.length >= 16) return existing;
-  } catch { /* create below */ }
-  const token = randomBytes(18).toString('hex');
-  fs.mkdirSync(stateDir, { recursive: true });
-  fs.writeFileSync(file, token + '\n', { mode: 0o600 });
-  return token;
+    const info = fs.fstatSync(fd);
+    if (!info.isFile() || info.size > 256 || (process.getuid && info.uid !== process.getuid())) {
+      throw new Error('插件凭据文件须为当前用户所有的普通文件');
+    }
+    if ((info.mode & 0o777) !== 0o600) fs.fchmodSync(fd, 0o600);
+    const token = fs.readFileSync(fd, 'utf8').trim();
+    if (!/^(?:[a-f0-9]{36}|[a-f0-9]{64})$/.test(token)) {
+      throw new Error('插件凭据文件格式无效，请确认路径或移走旧文件后重启');
+    }
+    return token;
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
-export function startServer(wb, { host = '127.0.0.1', port = 3087 } = {}) {
-  const token = isLoopback(host) ? null : ensureToken(wb.stateDir);
+export function ensureToken(file = defaultTokenFile()) {
+  try {
+    return readToken(file);
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err;
+  }
+  const directory = path.dirname(file);
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const stagingDir = fs.mkdtempSync(path.join(directory, '.token-'));
+  const staged = path.join(stagingDir, 'token.txt');
+  try {
+    fs.writeFileSync(staged, randomBytes(32).toString('hex') + '\n', { flag: 'wx', mode: 0o600 });
+    // Publish fully written contents without replacing another server's token.
+    fs.linkSync(staged, file);
+  } catch (err) {
+    if (err.code !== 'EEXIST') throw err;
+  } finally {
+    if (fs.existsSync(staged)) fs.unlinkSync(staged);
+    fs.rmdirSync(stagingDir);
+  }
+  return readToken(file);
+}
+
+function sameToken(candidate, expected) {
+  const a = Buffer.from(candidate);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+export async function startServer(wb, { host = '127.0.0.1', port = 3087, tokenFile = defaultTokenFile() } = {}) {
+  const token = ensureToken(tokenFile);
+  const browserAccess = randomBytes(32).toString('hex');
+  const browserSession = randomBytes(32).toString('hex');
+  // Cookies ignore ports, so scope this one to an unguessable, process-local path.
+  const viewPath = `/view/${randomBytes(16).toString('hex')}/`;
+  const pageHost = host === '0.0.0.0' ? '127.0.0.1' : host === '::' ? '::1' : host;
+  const publicHost = new URL(`http://${urlHost(pageHost)}`).hostname.replace(/^\[|\]$/g, '');
+  const allowedHosts = new Set();
   const sendJson = (res, code, value) => {
-    res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-    res.end(JSON.stringify(value));
+    const secrets = [token, browserAccess, browserSession, readLocalHostToken()].filter(Boolean);
+    res.writeHead(code, { 'content-type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify(value, (_key, item) => {
+      if (typeof item !== 'string') return item;
+      if (res.browserView) return redactText(item, secrets);
+      return secrets.reduce((safe, secret) => safe.replaceAll(secret, '[已隐藏]'), item);
+    }));
+  };
+  const sendHtml = (res, html) => {
+    const nonce = randomBytes(16).toString('base64');
+    res.writeHead(200, {
+      'content-type': 'text/html; charset=utf-8',
+      'content-security-policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
+    });
+    res.end(html.replace('<script>', `<script nonce="${nonce}">`));
   };
   const readBody = (req) => new Promise((resolve, reject) => {
-    let body = '';
-    req.on('data', (d) => { body += d; if (body.length > 1_000_000) reject(new Error('请求太大')); });
-    req.on('end', () => { try { resolve(body ? JSON.parse(body) : {}); } catch { reject(new Error('请求不是合法 JSON')); } });
+    const chunks = [];
+    let bytes = 0;
+    req.on('data', (chunk) => {
+      bytes += chunk.length;
+      if (bytes > 1_000_000) return reject(new Error('请求太大'));
+      chunks.push(chunk);
+    });
+    req.on('end', () => { try { resolve(bytes ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}); } catch { reject(new Error('请求不是合法 JSON')); } });
     req.on('error', reject);
   });
 
   const server = createServer(async (req, res) => {
+    res.setHeader('cache-control', 'no-store');
+    res.setHeader('referrer-policy', 'no-referrer');
+    res.setHeader('x-content-type-options', 'nosniff');
+    res.setHeader('x-frame-options', 'DENY');
+    res.setHeader('cross-origin-resource-policy', 'same-origin');
     try {
-      const url = new URL(req.url || '/', 'http://workbench.local');
-      if (token) {
-        const given = url.searchParams.get('token') || req.headers['x-workbench-token'] || '';
-        const a = Buffer.from(String(given)); const b = Buffer.from(token);
-        if (a.length !== b.length || !timingSafeEqual(a, b)) {
-          sendJson(res, 401, { error: '需要 token：用电脑上账本目录 token.txt 里的 token 拼 ?token= 打开' });
-          return;
-        }
+      const requestHost = req.headers.host?.toLowerCase();
+      if (req.headersDistinct.host?.length !== 1 || !allowedHosts.has(requestHost)) {
+        return sendJson(res, 403, { error: '请求 Host 不受信任' });
       }
-      const route = `${req.method} ${url.pathname}`;
-      const phone = req.headers['x-partner-deck'] === '1' && isLoopback(req.socket.remoteAddress) && !req.headers.origin;
+      const ownOrigin = new URL(`http://${requestHost}`).origin;
+      const { origin, authorization, cookie } = req.headers;
+      if (origin !== undefined && origin !== ownOrigin) {
+        return sendJson(res, 403, { error: '请求 Origin 不受信任' });
+      }
+      if (!req.url?.startsWith('/') || req.url.startsWith('//')) {
+        return sendJson(res, 400, { error: '请求路径无效' });
+      }
+      const url = new URL(req.url, ownOrigin);
+      if (url.origin !== ownOrigin) return sendJson(res, 400, { error: '请求路径无效' });
+      const browser = url.pathname.startsWith(viewPath);
+      res.browserView = browser;
+      const pathname = browser ? url.pathname.slice(viewPath.length - 1) : url.pathname;
+      const route = `${req.method} ${pathname}`;
+      const bearer = /^Bearer (\S+)$/i.exec(authorization || '')?.[1] || '';
+      if (!browser && route === 'GET /') return sendHtml(res, LAUNCH_HTML);
+      if (!browser && route === 'POST /api/session') {
+        if (origin !== ownOrigin || !sameToken(bearer, browserAccess)) {
+          return sendJson(res, 401, { error: '请在 DSH 启动日志中重新打开工作台链接' });
+        }
+        res.setHeader('set-cookie', `dsh_workbench_session=${browserSession}; Path=${viewPath}; HttpOnly; SameSite=Strict`);
+        return sendJson(res, 200, { page: viewPath });
+      }
+      if (browser) {
+        const fetchSite = req.headers['sec-fetch-site'];
+        if ((fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none') ||
+            (req.method !== 'GET' && origin !== ownOrigin)) {
+          return sendJson(res, 403, { error: '请从工作台页面发起请求' });
+        }
+        const session = /(?:^|;\s*)dsh_workbench_session=([^;]*)/.exec(cookie || '')?.[1] || '';
+        if (!sameToken(session, browserSession)) {
+          return sendJson(res, 401, { error: '请在 DSH 启动日志中重新打开工作台链接' });
+        }
+      } else if (!sameToken(bearer, token)) {
+        return sendJson(res, 401, { error: '需要有效的工作台凭据' });
+      }
+      const phone = !browser && req.headers['x-partner-deck'] === '1' && isLoopback(req.socket.remoteAddress) && !origin;
       const forClient = (state) => phone ? {...state, chat:wb.chat.state()} : state;
       if (route === 'GET /') {
-        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-        res.end(PAGE_HTML);
+        sendHtml(res, PAGE_HTML);
       } else if (route === 'GET /api/state') {
         sendJson(res, 200, forClient(wb.snapshot()));
       } else if (route === 'POST /api/chat' && phone) {
@@ -1273,7 +1379,7 @@ export function startServer(wb, { host = '127.0.0.1', port = 3087 } = {}) {
         if (body.dispatch !== false) wb.dispatchTeam(team.id);
         sendJson(res, 200, { team, state: wb.snapshot() });
       } else if (/^POST \/api\/teams\/[^/]+\/(append|stop|dispatch|accept)$/.test(route)) {
-        const [, teamId, action] = url.pathname.split('/').slice(2);
+        const [, teamId, action] = pathname.split('/').slice(2);
         const body = await readBody(req);
         const result = action === 'append' ? wb.appendToTeam(teamId, body.message, body.agentId || '', phone && body.recordOnly)
           : action === 'stop' ? wb.stopTeam(teamId, body.agentId || '')
@@ -1292,12 +1398,17 @@ export function startServer(wb, { host = '127.0.0.1', port = 3087 } = {}) {
     server.once('error', reject);
     server.listen(port, host, () => {
       const actualPort = server.address().port;
+      for (const name of [...LOOPBACK_HOSTS, publicHost]) {
+        allowedHosts.add(authority(name, actualPort));
+        if (actualPort === 80) allowedHosts.add(`${urlHost(name)}:80`);
+      }
+      const url = `http://${authority(publicHost, actualPort)}/`;
       resolve({
         server,
         host,
         port: actualPort,
-        url: `http://${host}:${actualPort}/`,
-        tokenRequired: !!token,
+        url,
+        pageUrl: `${url}#access=${browserAccess}`,
         close: () => new Promise((done) => server.close(done)),
       });
     });
@@ -1354,7 +1465,19 @@ function summarize(wb, pageUrl) {
 const PROACTIVE = '主动规则：用户在对话里只要提到一台电脑（IP/主机名/SSH 地址/「我还有台台式机」之类），就立刻把它加进工作台并探测汇报，不要只聊天；提到一个 Agent/CLI 工具就调 workbench_register_agent 登记。用户不知道 SSH 地址/IP 时不要让他自己找：只问那台是 Windows 还是 Mac/Linux，调 workbench_add_machine_code，把返回的代码整段原样贴给他复制到那台电脑运行；他发回 WORKBENCH_JOIN 连接行后，调 workbench_add_machine(connectionLine=整行) 登记探测。他只说跑完了并给 IP 时，缺用户名才问用户名。';
 
 export function workbenchTools(wb, pageUrl = '') {
-  const tool = (name, description, parameters, execute) => ({ name, description, parameters, output: textOut, execute });
+  const tool = (name, description, parameters, execute) => ({
+    name, description, parameters, output: textOut,
+    async execute(...args) {
+      try {
+        const result = await execute(...args);
+        return { ...result, text: redactText(result.text, [readLocalHostToken()]) };
+      } catch (err) {
+        const message = redactText(err?.message ?? err, [readLocalHostToken()]);
+        if (err instanceof Error && message === err.message) throw err;
+        throw new Error(message);
+      }
+    },
+  });
   return [
     tool('workbench_status',
       '查看 Agent 工作台：伙伴墙（本机+已登记远程机器，谁空闲/忙碌/不可用/离线）、最近小组状态、上手指引进度和下一步。用户问「谁有空」「小组到哪一步了」「工作台状态」时用；首次使用也先调它，它会自动探测本机伙伴并给出指引。返回的「下一步」要主动照做（如问用户还有没有别的电脑），不要只汇报。' + PROACTIVE,
@@ -1477,20 +1600,22 @@ export function apply(ctx, config = {}) {
   });
   const host = config.host || '127.0.0.1';
   const port = Number(config.port ?? 3087);
-  let pageUrl = `http://${host}:${port}/`;
-  for (const definition of workbenchTools(wb, pageUrl)) ctx.tools.register(definition);
+  const pageInstruction = 'DSH 启动日志里的工作台链接';
+  for (const definition of workbenchTools(wb, pageInstruction)) ctx.tools.register(definition);
 
   ctx.effect(() => {
     let handle = null;
     let closed = false;
-    startServer(wb, { host, port })
+    startServer(wb, { host, port, tokenFile: config.tokenFile || defaultTokenFile() })
       .then((started) => {
         handle = started;
-        pageUrl = started.url;
-        ctx.logger?.info?.(`[agent-workbench] 工作台页面 ${started.url}${started.tokenRequired ? '（非回环绑定，需 token，见账本目录 token.txt）' : ''}，账本 ${wb.ledgerFile}`);
-        if (closed) started.close();
+        if (closed) return started.close();
+        console.info(`[agent-workbench] 工作台本机打开链接（请勿分享）：${started.pageUrl}`);
+        if (!isLoopback(started.host)) {
+          console.warn('[agent-workbench] 工作台使用明文 HTTP。非回环绑定仅限可信 Wi-Fi 或 Tailscale。');
+        }
       })
-      .catch((err) => ctx.logger?.warn?.(`[agent-workbench] 页面服务没起来（端口 ${port} 可能被占）：${err.message}；工具仍可用，可改 cordis.patch.yml 里的 port`));
+      .catch((err) => console.warn(`[agent-workbench] 页面服务没起来（端口 ${port}）：${err.message}。工具仍可用。`));
     // Probe in the background: never block DSH startup on CLI version checks.
     wb.probeAll().catch(() => {});
     return () => { closed = true; handle?.close(); };

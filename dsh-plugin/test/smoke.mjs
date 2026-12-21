@@ -3,15 +3,20 @@
 import assert from 'node:assert';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import { request } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { createWorkbench, startServer, workbenchTools } from '../index.mjs';
 
 const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-wb-smoke-'));
-const wb = createWorkbench({ stateDir, workspace: stateDir });
+process.on('exit', () => fs.rmSync(stateDir, { recursive: true, force: true }));
+const tempDir = (prefix) => fs.mkdtempSync(path.join(stateDir, `${prefix}-`));
+const fixtureEnv = { ...process.env, HOME: stateDir, PATH: ['/usr/bin', '/bin'].join(path.delimiter) };
+const fixtureWorkbench = (options) => createWorkbench({ env: fixtureEnv, ...options });
+const wb = fixtureWorkbench({ stateDir, workspace: stateDir });
 
 // A working binary alone says nothing about an authenticated session.
-const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-wb-login-'));
+const fixture = tempDir('login');
 const env = { HOME: fixture, PATH: fixture };
 const loginWb = createWorkbench({ stateDir: fixture, workspace: fixture, env });
 const codex = loginWb.snapshot().agents.find((a) => a.id === 'codex');
@@ -96,20 +101,72 @@ await new Promise((r) => setTimeout(r, 800));
 console.log('✓ 工具层：status/create_team 可用');
 
 // HTTP page + API on an ephemeral loopback port.
-const srv = await startServer(wb, { host: '127.0.0.1', port: 0 });
-const page = await (await fetch(srv.url)).text();
+const tokenFile = path.join(stateDir, 'token.txt');
+const srv = await startServer(wb, { host: '127.0.0.1', port: 0, tokenFile });
+assert.equal(fs.statSync(tokenFile).mode & 0o777, 0o600);
+const token = fs.readFileSync(tokenFile, 'utf8').trim();
+assert.ok(/^[a-f0-9]{64}$/.test(token));
+const headers = { authorization: `Bearer ${token}` };
+const wrong = (token[0] === '0' ? '1' : '0') + token.slice(1);
+const origin = new URL(srv.url).origin;
+const launcher = await fetch(srv.url);
+const launcherHtml = await launcher.text();
+assert.match(launcherHtml, /DSH 启动日志/);
+assert.doesNotMatch(launcherHtml, /伙伴墙|组队派活|任务卡/);
+assert.match(launcher.headers.get('content-security-policy'), /frame-ancestors 'none'/);
+assert.equal(launcher.headers.get('referrer-policy'), 'no-referrer');
+const teamCount = wb.snapshot().teams.length;
+const rejected = await fetch(`${srv.url}api/teams`, {
+  method: 'POST', headers: { origin: 'https://untrusted.example', 'content-type': 'text/plain' }, body: '{}',
+});
+assert.equal(rejected.status, 403);
+assert.equal(wb.snapshot().teams.length, teamCount);
+assert.equal((await fetch(`${srv.url}api/state`)).status, 401);
+assert.equal((await fetch(`${srv.url}api/state`, { headers: { authorization: `Bearer ${wrong}` } })).status, 401);
+assert.equal((await fetch(`${srv.url}api/teams`, { method: 'POST', body: '{}' })).status, 401);
+const forgedHostStatus = await new Promise((resolve, reject) => {
+  const req = request(`${srv.url}api/state`, { headers: { ...headers, host: `untrusted.example:${srv.port}` } }, (response) => {
+    response.resume();
+    resolve(response.statusCode);
+  });
+  req.on('error', reject);
+  req.end();
+});
+assert.equal(forgedHostStatus, 403);
+console.log('✓ 插件鉴权：外部 Origin 与伪造 Host 均为 403，缺失或错误凭据均为 401');
+
+const access = new URLSearchParams(new URL(srv.pageUrl).hash.slice(1)).get('access');
+assert.ok(access && access !== token && !launcherHtml.includes(access));
+const opened = await fetch(`${srv.url}api/session`, {
+  method: 'POST', headers: { origin, authorization: `Bearer ${access}` },
+});
+assert.equal(opened.status, 200);
+const session = opened.headers.get('set-cookie');
+assert.match(session.split(';').slice(1).join(';'), /HttpOnly; SameSite=Strict/);
+const browserUrl = new URL((await opened.json()).page, srv.url);
+const cookie = session.split(';')[0];
+assert.equal((await fetch(browserUrl)).status, 401);
+assert.equal((await fetch(new URL('api/state', browserUrl), { headers: { cookie, 'sec-fetch-site': 'same-site' } })).status, 403);
+const page = await (await fetch(browserUrl, { headers: { cookie, 'sec-fetch-site': 'same-origin' } })).text();
 assert.match(page, /伙伴墙/); assert.match(page, /组队派活/); assert.match(page, /任务卡/);
 assert.match(page, /复制 Windows 代码/); assert.match(page, /复制 Mac\/Linux 代码/);
-const state = await (await fetch(`${srv.url}api/state`)).json();
+const state = await (await fetch(new URL('api/state', browserUrl), { headers: { cookie } })).json();
 assert.ok(state.agents.length >= 10 && state.teams.length >= 3);
-const createdViaApi = await (await fetch(`${srv.url}api/teams`, {
-  method: 'POST', headers: { 'content-type': 'application/json' },
+const bridged = await (await fetch(`${srv.url}api/state`, { headers: { ...headers, 'x-partner-deck': '1' } })).json();
+assert.ok(bridged.chat);
+assert.equal((await fetch(`${srv.url}api/state`, { headers: { cookie } })).status, 401);
+const createdViaApi = await (await fetch(new URL('api/teams', browserUrl), {
+  method: 'POST', headers: { cookie, origin, 'content-type': 'application/json' },
   body: JSON.stringify({ title: '页面建组', members: ['fake-a'] }),
 })).json();
 assert.ok(createdViaApi.team.id);
 await new Promise((r) => setTimeout(r, 800));
+const acceptedViaApi = await (await fetch(new URL(`api/teams/${createdViaApi.team.id}/accept`, browserUrl), {
+  method: 'POST', headers: { cookie, origin, 'content-type': 'application/json' }, body: '{}',
+})).json();
+assert.equal(acceptedViaApi.team.substate, 'accepted');
 await srv.close();
-console.log('✓ 页面/API：伙伴墙+组队+任务卡 HTML 与 /api/state、/api/teams 均通');
+console.log('✓ 页面/API：同源会话读状态、派活与验收通过，回环 Bearer 转发通');
 
 // Cross-machine: fake ssh that really executes the "remote" command locally,
 // so probe script, dispatch quoting, pidfile stop all run for real.
@@ -122,7 +179,7 @@ fs.writeFileSync(fakeSsh, [
   'exec sh -c "$1"',
   '',
 ].join('\n'), { mode: 0o755 });
-const wb2 = createWorkbench({ stateDir: fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-wb-x-')), workspace: stateDir, sshBin: fakeSsh });
+const wb2 = fixtureWorkbench({ stateDir: tempDir('cross-machine'), workspace: stateDir, sshBin: fakeSsh });
 const machine = wb2.registerMachine({ label: '假远程机', target: 'me@desktop' });
 await wb2.probeMachine(machine);
 assert.equal(machine.status, 'online', `假远程机应 online，实际 ${machine.status} ${machine.reason}`);
@@ -168,7 +225,7 @@ assert.equal(st.branches[0].status, 'stopped', `远程分支应 stopped，实际
 console.log('✓ 跨机叫停：远程长跑分支已停');
 
 // Unreachable machine: offline with reason, partners never fake idle.
-const wb3 = createWorkbench({ stateDir: fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-wb-off-')), workspace: stateDir, sshBin: '/bin/false' });
+const wb3 = fixtureWorkbench({ stateDir: tempDir('offline'), workspace: stateDir, sshBin: '/bin/false' });
 const dead = wb3.registerMachine({ label: '连不上的机', target: 'offline-demo' });
 await wb3.probeMachine(dead);
 assert.equal(dead.status, 'offline');
@@ -180,12 +237,12 @@ console.log('✓ 连不上：机器离线带原因，伙伴不假空闲');
 
 // Onboarding (0.3.0): fresh ledger guides, ssh-config candidates, one
 // sentence adds a machine, steps tick off.
-const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-wb-home-'));
+const homeDir = tempDir('home');
 fs.mkdirSync(path.join(homeDir, '.ssh'), { recursive: true });
 fs.writeFileSync(path.join(homeDir, '.ssh', 'config'),
   'Host desktop\n  HostName workstation\n  User me\nHost *.internal\n  User x\nHost laptop\n  HostName notebook\n');
-const wb4 = createWorkbench({
-  stateDir: fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-wb-guide-')),
+const wb4 = fixtureWorkbench({
+  stateDir: tempDir('guide'),
   workspace: stateDir, sshBin: fakeSsh, homeDir,
 });
 let g = wb4.guide();
@@ -212,11 +269,11 @@ await new Promise((r) => setTimeout(r, 800));
 g = wb4.guide();
 assert.deepEqual(g.steps.map((x) => x.done), [true, true, true]);
 assert.equal(g.active, false, '三步全勾指引结束');
-const reboot = createWorkbench({ stateDir: wb4.stateDir, sshBin: '/bin/false', homeDir });
+const reboot = fixtureWorkbench({ stateDir: wb4.stateDir, sshBin: '/bin/false', homeDir });
 await reboot.probeMachine(reboot.snapshot().machines[0]);
 assert.equal(reboot.guide().steps[1].done, true, '曾连通过的电脑暂时离线不应重置指引');
 // skip path: only-one-computer user
-const wb5 = createWorkbench({ stateDir: fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-wb-skip-')), workspace: stateDir, homeDir: fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-wb-home2-')) });
+const wb5 = fixtureWorkbench({ stateDir: tempDir('skip'), workspace: stateDir, homeDir: tempDir('skip-home') });
 await wb5.probeAll();
 wb5.guideAction('skip_machines');
 assert.equal(wb5.guide().steps[1].done, true);
@@ -224,8 +281,8 @@ assert.ok(!wb5.guide().next_steps.some((x) => x.includes('别的电脑')), '跳�
 console.log('✓ 主动指引：首启三步、ssh 候选推荐、一句话加机器勾步、跳过路径');
 
 // Copy-code joining (0.4.0): per-user local key, snippets, connection line.
-const wb6Dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-wb-join-'));
-const wb6 = createWorkbench({ stateDir: wb6Dir, workspace: stateDir, sshBin: fakeSsh });
+const wb6Dir = tempDir('join');
+const wb6 = fixtureWorkbench({ stateDir: wb6Dir, workspace: stateDir, sshBin: fakeSsh });
 const winCode = wb6.addMachineCode('windows');
 const posixCode = wb6.addMachineCode('mac');
 const joinPrivate = path.join(wb6Dir, 'join-key');
@@ -253,8 +310,8 @@ assert.ok(!fs.readFileSync(path.join(wb6Dir, 'ledger.json'), 'utf8').includes(jo
   '账本不应存公钥内容，更不应存私钥');
 // Fallback key generation (no ssh-keygen) still yields a valid OpenSSH key,
 // and a different user/state gets a different key.
-const wb7Dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-wb-join-fallback-'));
-const wb7 = createWorkbench({ stateDir: wb7Dir, workspace: stateDir, keygenBin: '/nonexistent/ssh-keygen' });
+const wb7Dir = tempDir('join-fallback');
+const wb7 = fixtureWorkbench({ stateDir: wb7Dir, workspace: stateDir, keygenBin: '/nonexistent/ssh-keygen' });
 const fallback = wb7.ensureJoinKey();
 const derived = execFileSync('ssh-keygen', ['-y', '-f', fallback.identityFile], { encoding: 'utf8' }).trim();
 assert.equal(derived.split(' ').slice(0, 2).join(' '),
@@ -272,14 +329,16 @@ const codeTool = joinTools.find((t) => t.name === 'workbench_add_machine_code');
 const codeReply = await codeTool.execute({ platform: 'windows' }, {});
 assert.match(codeReply.text, /```powershell/);
 assert.match(codeReply.text, /WORKBENCH_JOIN/);
-const srv6 = await startServer(wb6, { host: '127.0.0.1', port: 0 });
+const tokenFile6 = path.join(wb6.stateDir, 'token.txt');
+const srv6 = await startServer(wb6, { host: '127.0.0.1', port: 0, tokenFile: tokenFile6 });
+const headers6 = { 'content-type': 'application/json', authorization: `Bearer ${fs.readFileSync(tokenFile6, 'utf8').trim()}` };
 const codeViaApi = await (await fetch(`${srv6.url}api/machines/code`, {
-  method: 'POST', headers: { 'content-type': 'application/json' },
+  method: 'POST', headers: headers6,
   body: JSON.stringify({ platform: 'posix' }),
 })).json();
 assert.match(codeViaApi.code, /authorized_keys/);
 const joinedViaApi = await (await fetch(`${srv6.url}api/machines/from-line`, {
-  method: 'POST', headers: { 'content-type': 'application/json' },
+  method: 'POST', headers: headers6,
   body: JSON.stringify({ connectionLine: 'WORKBENCH_JOIN|name=笔记本|user=me|lan=laptop|tailscale=|port=22' }),
 })).json();
 assert.ok(joinedViaApi.machines.some((m) => m.target === 'me@laptop'));
@@ -287,5 +346,5 @@ await srv6.close();
 console.log('✓ 复制代码加机器：本地现生成密钥、两种代码、连接行自动登记、API/工具通');
 
 assert.ok(fs.existsSync(path.join(stateDir, 'ledger.json')));
-console.log('✓ 账本落盘:', path.join(stateDir, 'ledger.json'));
+console.log('✓ 账本落盘');
 console.log('SMOKE OK');

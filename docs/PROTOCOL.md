@@ -1,12 +1,12 @@
 # 伙伴台 App 与 host · 协议 v1
 
-App 0.2.0 → host 0.2.0 → 同一电脑的 DSH 插件 0.5.0。任务与消息写入插件账本。旧版 host 独立保存的任务不会自动导入。
+App 0.2.1 → host 0.2.1 → 同一电脑的 DSH 插件 0.5.1。任务标题、分工、备注与消息原文写入插件账本，展示时遮盖识别到的凭据。旧版 host 独立保存的任务不会自动导入。
 
-host 默认只向本机回环端口 3087 转发指定请求。插件与 host 的 `DSH_WORKBENCH_PORT` 需一致。插件未就绪时 ping 仍可用，state 返回 503。
+host 只向本机回环端口 3087 转发指定请求。插件与 host 的 `DSH_WORKBENCH_PORT` 需一致。host 使用 `~/.dsh/agent-workbench/token.txt` 中的插件凭据转发，使用自定义路径时，在两端设置 `DSH_WORKBENCH_TOKEN_FILE`。插件未就绪时 ping 仍可用，state 返回 503。
 
 ## 配对
 
-host 默认在所有 IPv4 网卡的 3088 端口提供明文 HTTP。持有配对串的人可以运行本机命令。只在可信网络或自己的 Tailscale 网络使用，勿开放公网端口。
+host 默认在 `127.0.0.1:3088` 提供 HTTP。实体手机连接时，通过 `PARTNERDECK_BIND` 显式绑定电脑的一个可信 Wi-Fi 或 Tailscale IPv4。持有配对串的人可以运行本机命令。**可信 Wi-Fi 直连仍为明文，切勿映射到公网。**
 
 ```text
 partnerdeck://pair?host=<电脑地址>&port=3088&token=<本地生成的令牌>&name=<电脑名>
@@ -16,11 +16,11 @@ partnerdeck://pair?host=<电脑地址>&port=3088&token=<本地生成的令牌>&n
 
 ## HTTP API
 
-使用 UTF-8 JSON。仅 ping 公开，其余请求带 `Authorization: Bearer <令牌>`。失败返回 HTTP 错误码及 `{ok:false,error}`，认证失败返回 401。
+使用 UTF-8 JSON。仅 ping 公开，其余请求带 `Authorization: Bearer <令牌>`。失败返回 HTTP 错误码及 `{ok:false,error}`，认证失败返回 401。连续失败后暂缓验证该来源的凭据，返回 429 和 `Retry-After`。
 
 | 方法与路径 | 请求与结果 |
 | --- | --- |
-| GET /api/ping | 返回 `{ok,name,version,time}` |
+| GET /api/ping | 返回 `{ok,version}` |
 | GET /api/state | 读取全量快照 |
 | POST /api/chat | `{text,machine_id?}`，最多 4000 字，返回 `{ok,chat}`，从 state 取后续回复 |
 | POST /api/probe | 重新探测，返回快照 |

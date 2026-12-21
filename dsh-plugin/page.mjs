@@ -1,5 +1,25 @@
 // Self-contained workbench page: partner wall + task cards + teaming.
 // No external assets, so it works on a computer with no cloud and no CDN.
+export const LAUNCH_HTML = `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>打开 Agent 工作台</title></head><body>
+<p id="status">请打开 DSH 启动日志中的工作台链接。</p>
+<script>
+const access = new URLSearchParams(location.hash.slice(1)).get('access');
+if (location.hash) history.replaceState(null, '', location.pathname);
+if (/^[a-f0-9]{64}$/.test(access || '')) {
+  document.getElementById('status').textContent = '正在打开工作台…';
+  fetch('/api/session', {method:'POST', headers:{authorization:'Bearer '+access}, mode:'same-origin', redirect:'error'})
+    .then(function (response) {
+      if (!response.ok) throw new Error('凭据已失效');
+      return response.json();
+    })
+    .then(function (result) { location.replace(result.page); })
+    .catch(function () { document.getElementById('status').textContent = '请在 DSH 启动日志中重新打开工作台链接。'; });
+}
+</script></body></html>`;
+
 export const PAGE_HTML = `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -57,14 +77,13 @@ pre{white-space:pre-wrap;word-break:break-word;background:#12151d;border-radius:
 <section><h2>任务卡</h2><div style="display:grid;gap:12px" id="teams"></div></section>
 </main>
 <script>
-var token = new URLSearchParams(location.search).get('token') || '';
 var STATUS = {idle:'空闲',busy:'忙碌',unavailable:'不可用',offline:'离线',unknown:'未知',unconfigured:'未配置'};
 var SUB = {delivered_unconfirmed:'送达未确认',stop_requested:'停止待确认',awaiting_acceptance:'待验收',accepted:'已通过'};
 var TEAM = {draft:'待派活',running:'进行中',done:'已交付',failed:'有失败',stopped:'已叫停'};
 var BR = {pending:'待派活',running:'进行中',stopping:'叫停中',done:'已交付',failed:'失败',stopped:'已叫停'};
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
 function ago(iso){if(!iso)return'从未';var s=Math.max(0,Math.round((Date.now()-Date.parse(iso))/1000));if(s<60)return s+' 秒前';if(s<3600)return Math.round(s/60)+' 分钟前';return Math.round(s/3600)+' 小时前'}
-function api(path,body){return fetch(path+(token?'?token='+encodeURIComponent(token):''),{method:body?'POST':'GET',headers:{'content-type':'application/json'},body:body?JSON.stringify(body):undefined}).then(function(r){return r.json().then(function(j){if(!r.ok)throw new Error(j.error||r.status);return j})})}
+function api(path,body){return fetch('.'+path,{method:body?'POST':'GET',headers:{'content-type':'application/json'},body:body?JSON.stringify(body):undefined}).then(function(r){return r.json().then(function(j){if(!r.ok)throw new Error(j.error||r.status);return j})})}
 var state=null;
 function render(){
   if(!state)return;
@@ -117,7 +136,7 @@ function render(){
   }).join('')||'<p class="empty">还没有小组。选伙伴建组，或对话里一句话。</p>';
   document.querySelectorAll('[data-accept]').forEach(function(btn){btn.onclick=function(){api('/api/teams/'+btn.dataset.accept+'/accept',{}).then(load).catch(alert)}});
   document.querySelectorAll('[data-stop]').forEach(function(btn){btn.onclick=function(){api('/api/teams/'+btn.dataset.stop+'/stop',{}).then(load).catch(alert)}});
-  document.querySelectorAll('[data-append]').forEach(function(btn){btn.onclick=function(){var v=document.getElementById('app-'+btn.dataset.append).value.trim();if(!v)return;api('/api/teams/'+btn.dataset.append+'/append',{message:v}).then(load).catch(alert)}});
+  document.querySelectorAll('[data-append]').forEach(function(btn){btn.onclick=function(){var v=document.getElementById('app-'+btn.dataset.append).value;if(!v.trim())return;api('/api/teams/'+btn.dataset.append+'/append',{message:v}).then(load).catch(alert)}});
 }
 function load(){return api('/api/state').then(function(s){state=s;render()}).catch(function(e){document.getElementById('fresh').textContent='连不上插件服务：'+e.message})}
 function copyJoinCode(platform){

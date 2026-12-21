@@ -3,10 +3,6 @@ import { randomUUID } from 'node:crypto';
 const now = () => new Date().toISOString();
 const routeOf = (item) => item.machineId || '';
 const progress = { draft:'待派活', running:'进行中', done:'待验收', failed:'失败', stopped:'已停止' };
-const safe = (text) => String(text)
-  .replace(/partnerdeck:\/\/pair\?\S+|Bearer\s+[A-Za-z0-9._~+/=-]+|(?:sk-|ghp_|github_pat_)[\w-]{10,}/gi, '[已隐藏]')
-  .replace(/-----BEGIN [\w ]*PRIVATE KEY-----[\s\S]*?(?:-----END [\w ]*PRIVATE KEY-----|$)/g, '[已隐藏]')
-  .replace(/((?:api[_-]?key|token|secret|password)\s*[:=]\s*)\S+/gi, '$1[已隐藏]');
 
 class Notice extends Error {}
 
@@ -63,7 +59,7 @@ function parseTeam(text, people) {
     if (!target.can_accept) throw new Notice(target.label+' 暂不能接活 · '+target.reason);
     return target.id;
   });
-  return {title: title.trim(), members: [...new Set(members)]};
+  return {title, members: [...new Set(members)]};
 }
 
 export function createPhoneChat({ledger, cwd, getController, remote, createTeam}) {
@@ -96,28 +92,28 @@ export function createPhoneChat({ledger, cwd, getController, remote, createTeam}
       backends:Object.fromEntries(ledger.data.machines.map(m => [m.id, select(m.id)]))};
   }
   async function shortcut(text, id) {
+    const command = text.trim();
     const agents = people(id);
-    if (/^(?:谁有空|谁能接活|\/伙伴)[?？。！!]*$/.test(text)) {
+    if (/^(?:谁有空|谁能接活|\/伙伴)[?？。！!]*$/.test(command)) {
       const ready = agents.filter(a => a.can_accept).map(a => a.label);
       return ready.length ? ready.join('、')+' 可以接活。' : '暂无可接活伙伴，点伙伴墙查看原因。';
     }
-    if (/^(?:查进度|查看进度|进度|\/进度|任务到哪了)[?？。！!]*$/.test(text)) {
+    if (/^(?:查进度|查看进度|进度|\/进度|任务到哪了)[?？。！!]*$/.test(command)) {
       const list = ledger.data.teams.filter(t => t.branches.some(b => routeOf(b) === id)).slice(0,5);
       return list.map(t => {
         const done = t.branches.filter(b => b.status === 'done').length;
         return `${t.title} · ${done}/${t.branches.length} · ${t.substate === 'accepted' ? '已通过' : progress[t.status] || '未知'}`;
       }).join('\n') || '这台电脑暂无任务。';
     }
-    const spec = parseTeam(text, agents);
+    const spec = parseTeam(text.trimStart(), agents);
     if (spec) {
       await createTeam(spec);
       return `已派给 ${spec.members.map(x => agents.find(a => a.id === x).label).join('、')} · ${spec.title}`;
     }
   }
   function send({text, machine_id: id = ''}) {
-    if (typeof text !== 'string' || !text.trim() || text.length > 4000) throw new Error('请发送 1 到 4000 字');
+    if (typeof text !== 'string' || !text.trim() || text.includes('\0') || text.length > 4000) throw new Error('请发送 1 到 4000 字');
     if (typeof id !== 'string' || (id && !machine(id))) throw new Error('找不到这台电脑');
-    text = safe(text.trim());
     const route = select(id);
     const ask = {id:randomUUID(), role:'user', machine_id:id, text, status:'done', at:now()};
     const reply = {id:randomUUID(), role:'assistant', machine_id:id, text:'', status:'running', backend:'伙伴台', at:now()};
@@ -156,10 +152,10 @@ export function createPhoneChat({ledger, cwd, getController, remote, createTeam}
         if (reply.status === 'running') reply.text = '还在处理，请留意电脑端的授权提示。';
       }, 45000);
       try {
-        reply.text = safe(await run()).slice(0,24000);
+        reply.text = await run();
         reply.status = 'done';
       } catch (error) {
-        reply.text = error instanceof Notice ? safe(error.message) : '未能完成，请检查电脑上的会话、模型配置或伙伴状态。';
+        reply.text = error instanceof Notice ? error.message : '未能完成，请检查电脑上的会话、模型配置或伙伴状态。';
         reply.status = 'failed';
       } finally {
         clearTimeout(hint); reply.at = now(); ledger.save();

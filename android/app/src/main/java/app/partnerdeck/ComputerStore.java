@@ -178,7 +178,11 @@ final class ComputerStore {
         JSONObject state = http(record, token, "GET", "/api/state", null);
         if (state.optJSONArray("partners") == null || state.optJSONArray("teams") == null)
             throw new Failure("电脑端返回的数据不完整，请检查版本");
-        if (name.isEmpty()) name = ping.optString("name", host);
+        if (name.isEmpty()) {
+            JSONObject identity = state.optJSONObject("host");
+            name = identity == null ? host : identity.optString("name", "").trim();
+            if (name.isEmpty()) name = host;
+        }
         byte[] digest = MessageDigest.getInstance("SHA-256").digest(token.getBytes(StandardCharsets.UTF_8));
         long code = (ByteBuffer.wrap(digest).getInt() & 0xffffffffL) % 1000000L;
         record.put("code", String.format(Locale.ROOT, "%06d", code));
