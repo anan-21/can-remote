@@ -26,6 +26,10 @@
 
 **同一 Wi-Fi 直连是明文 HTTP。只在可信 Wi-Fi 或自己的 Tailscale 网络上使用，切勿映射到公网。配对凭据请保密，持有凭据的人可以在电脑上执行命令。** 真机扫码和跨网连接尚未验证。
 
+## 苹果端：用 Muse
+
+iPhone 不用装 App，用 Muse 就行。把 [Muse 端配置](docs/MUSE-SETUP.md) 里的整段复制发给自己的 Muse，它会一步步带你连上自己的电脑和 Agent，在手机上看伙伴状态、派活、查进度、验收。
+
 ## 电脑端补充
 
 已有 DSH Web 在运行时，安装插件后重启 DSH Web 使插件生效。想在别的项目工作，切到项目目录再运行 `dsh web`。
@@ -40,4 +44,4 @@
 
 账本留在电脑上，保存任务与消息原文。页面和 App 展示时会遮盖识别到的凭据。云模型会收到发给它的内容。
 
-[插件用法](dsh-plugin/README.md) · [对话截图](docs/chat.png) · [直连协议](docs/PROTOCOL.md)
+[苹果端配置](docs/MUSE-SETUP.md) · [插件用法](dsh-plugin/README.md) · [对话截图](docs/chat.png) · [直连协议](docs/PROTOCOL.md)
