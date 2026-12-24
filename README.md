@@ -30,6 +30,16 @@
 
 iPhone 不用装 App，用 Muse 就行。把 [Muse 端配置](docs/MUSE-SETUP.md) 里的整段复制发给自己的 Muse，它会一步步带你连上自己的电脑和 Agent，在手机上看伙伴状态、派活、查进度、验收。
 
+## 远程批准、继续任务、聊天栏联系
+
+Agent 卡在等批准时，不用回电脑前：任务板「等我处理」里点「允许这一次」或「拒绝」，它就接着干；做完追加一句，就接着干下一件。
+
+也可以直接在 Muse 聊天栏里联系：说「待批准」看清单（哪个 Agent、卡什么、批准后干什么），回「批准」或「拒绝」，或说「继续 追加：补上测试」一并批准并续接下一件；「查回执 编号」能查到哪一步了。任务板和聊天栏共用同一本决定账，只认第一条决定，重复点不会重复批准。
+
+稳定性机制见 [稳定性说明](docs/STABILITY.md)：提交幂等、三级回执、批准账本、状态过期撤绿灯。宣传视频（43 秒，含聊天栏一幕）：[muse-promo-v3c.mp4](docs/assets/muse-promo-v3c.mp4)。
+
+诚实边界：Antigravity 的远程批准目前是受控 GUI 兜底（校验会话、卡片与按钮后点击，出现新事件才确认续跑），不是原生全自动；安卓真机扫码、跨网连接、Windows 实机仍在持续验证中，未宣称已验证。
+
 ## 电脑端补充
 
 已有 DSH Web 在运行时，安装插件后重启 DSH Web 使插件生效。想在别的项目工作，切到项目目录再运行 `dsh web`。
@@ -44,4 +54,4 @@ iPhone 不用装 App，用 Muse 就行。把 [Muse 端配置](docs/MUSE-SETUP.md
 
 账本留在电脑上，保存任务与消息原文。页面和 App 展示时会遮盖识别到的凭据。云模型会收到发给它的内容。
 
-[苹果端配置](docs/MUSE-SETUP.md) · [插件用法](dsh-plugin/README.md) · [对话截图](docs/chat.png) · [直连协议](docs/PROTOCOL.md)
+[苹果端配置](docs/MUSE-SETUP.md) · [稳定性说明](docs/STABILITY.md) · [更新日志](CHANGELOG.md) · [插件用法](dsh-plugin/README.md) · [对话截图](docs/chat.png) · [直连协议](docs/PROTOCOL.md)
