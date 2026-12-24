@@ -53,14 +53,24 @@ const waits=new Map();
 function native(op,params={}) {
   return new Promise((resolve,reject)=>{
     const id=++seq;
-    waits.set(id,{resolve,reject});
-    window.Deck.send(JSON.stringify({...params,id,op}));
+    const timeout=op==='scan'?null:setTimeout(()=>{
+      waits.delete(id);
+      reject(new Error('未收到电脑回执，请查看最新进度后重试'));
+    },30000);
+    waits.set(id,{resolve,reject,timeout});
+    try { window.Deck.send(JSON.stringify({...params,id,op})); }
+    catch(error) {
+      clearTimeout(timeout);
+      waits.delete(id);
+      reject(error);
+    }
   });
 }
 window.deckReply=(id,reply)=>{
   const p=waits.get(id);
   if(!p) return;
   waits.delete(id);
+  clearTimeout(p.timeout);
   if(reply.ok) p.resolve(reply.data);
   else p.reject(Object.assign(new Error(reply.error||'连接失败'),{status:reply.status}));
 };
@@ -68,6 +78,7 @@ let hosts=[],current=null,epoch=0,request=0,loading=false;
 let state=null,seen=0,error='',dialog='',focusId='',selected=new Set(),draft='',jobs=new Map(),all=false,toastTimer;
 let sending=false;
 let wall=false, machine='', posting=null, drafts=new Map(), follow=true;
+const pendingChat=new Map();
 function toast(message) {
   clearTimeout(toastTimer);
   $('toast').textContent=message;
@@ -356,22 +367,29 @@ async function sendMessage(quick) {
   if(!text.trim()) return input.focus();
   if(posting||!state?.chat||old())return;
   if(machine&&!state.machines?.some(m=>m.id===machine)) return machineSheet();
-  const on=epoch, body={text,machine_id:machine};
+  const on=epoch, key=JSON.stringify([current.id,machine,text]);
+  let client_request_id=pendingChat.get(key);
+  if(!client_request_id) {
+    client_request_id=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('');
+    pendingChat.set(key,client_request_id);
+  }
+  const body={text,machine_id:machine,client_request_id};
   posting=body;
   ++request; // Invalidate a state request started before this turn.
   loading=false;
   follow=true;
-  if(!quick) input.value='';
   renderChat();
   try {
     const result=await api('chat','POST',body);
-    if(on===epoch&&result.chat) state.chat=result.chat;
+    if(!result.chat) throw new Error('未收到电脑回执，请查看最新进度后重试');
+    pendingChat.delete(key);
+    if(on===epoch) {
+      state.chat=result.chat;
+      if(!quick && machine===body.machine_id && input.value===text) input.value='';
+      if(!quick && drafts.get(body.machine_id)===text) drafts.delete(body.machine_id);
+    }
   }catch(e){
     if(on!==epoch)return;
-    if(!quick) {
-      if(machine===body.machine_id&&!input.value) input.value=text;
-      if(machine!==body.machine_id&&!drafts.get(body.machine_id)) drafts.set(body.machine_id,text);
-    }
     toast(e.message);
   }finally{
     if(on===epoch) { posting=null; renderChat(); poll(true); }

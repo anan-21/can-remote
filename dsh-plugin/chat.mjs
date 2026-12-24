@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 const now = () => new Date().toISOString();
 const routeOf = (item) => item.machineId || '';
@@ -64,6 +64,7 @@ function parseTeam(text, people) {
 
 export function createPhoneChat({ledger, cwd, getController, remote, createTeam}) {
   const phone = ledger.data.phone ||= {messages: []};
+  phone.receipts ||= {};
   const threads = new Map();
   for (const m of phone.messages) {
     if (m.status === 'running') {
@@ -111,18 +112,36 @@ export function createPhoneChat({ledger, cwd, getController, remote, createTeam}
       return `已派给 ${spec.members.map(x => agents.find(a => a.id === x).label).join('、')} · ${spec.title}`;
     }
   }
-  function send({text, machine_id: id = ''}) {
+  function send({text, machine_id: id = '', client_request_id: requestId}) {
     if (typeof text !== 'string' || !text.trim() || text.includes('\0') || text.length > 4000) throw new Error('请发送 1 到 4000 字');
-    if (typeof id !== 'string' || (id && !machine(id))) throw new Error('找不到这台电脑');
+    if (typeof id !== 'string') throw new Error('找不到这台电脑');
+    if (requestId !== undefined && (typeof requestId !== 'string' || !/^[a-f0-9]{32}$/.test(requestId))) {
+      throw new Error('聊天请求编号无效');
+    }
+    const fingerprint = requestId && createHash('sha256').update(JSON.stringify([id,text])).digest('hex');
+    if (requestId && phone.receipts[requestId]) {
+      if (phone.receipts[requestId] !== fingerprint) {
+        throw Object.assign(new Error('请求编号已用于另一条消息'), {statusCode:409});
+      }
+      return {ok:true, replayed:true, chat:state()};
+    }
+    if (id && !machine(id)) throw new Error('找不到这台电脑');
     const route = select(id);
     const ask = {id:randomUUID(), role:'user', machine_id:id, text, status:'done', at:now()};
     const reply = {id:randomUUID(), role:'assistant', machine_id:id, text:'', status:'running', backend:'伙伴台', at:now()};
+    const previousMessages = phone.messages.slice();
     phone.messages.push(ask, reply);
     if (phone.messages.length > 200) {
       const remove = phone.messages.findIndex((m,i) => i%2 === 0 && phone.messages[i+1]?.status !== 'running');
       if (remove >= 0) phone.messages.splice(remove,2);
     }
-    ledger.save();
+    if (requestId) phone.receipts[requestId] = fingerprint;
+    try { ledger.save(); }
+    catch (error) {
+      phone.messages = previousMessages;
+      if (requestId) delete phone.receipts[requestId];
+      throw error;
+    }
     // Status and explicit dispatch bypass the model queue, even mid-turn.
     const run = async () => {
       const answer = await shortcut(text, id);

@@ -333,8 +333,12 @@ async function route(method, url, body) {
   if (url === '/api/probe') return snapshot(await callWorkbench('probe',{}));
   if (url === '/api/chat') {
     const machine_id = body.machine_id ? identifier(body.machine_id,'执行机器') : '';
-    const r = await callWorkbench('chat',{text:field(body.text,'消息'),machine_id});
-    return {ok:true,chat:chat(r.chat)};
+    const client_request_id = body.client_request_id;
+    if (client_request_id !== undefined && (typeof client_request_id !== 'string' || !/^[a-f0-9]{32}$/.test(client_request_id))) {
+      reject('聊天请求编号无效');
+    }
+    const r = await callWorkbench('chat',{text:field(body.text,'消息'),machine_id,client_request_id});
+    return {ok:true,chat:chat(r.chat),...(r.replayed === true ? {replayed:true} : {})};
   }
   if (url === '/api/teams') {
     const title = field(body.title,'任务标题',4000);

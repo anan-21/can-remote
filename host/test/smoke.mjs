@@ -136,14 +136,21 @@ try {
   assert.equal(accepted.data.team.status, 'accepted');
   assert.equal(wb.snapshot().teams.find(t => t.id === id).substate, 'accepted');
 
-  const sent = await request(base, 'chat', { ...session, body: { text: message } });
+  const chatBody = { text: message, client_request_id: '1'.repeat(32) };
+  const sent = await request(base, 'chat', { ...session, body: chatBody });
   assert.equal(sent.status, 200);
+  const replay = await request(base, 'chat', { ...session, body: chatBody });
+  assert.equal(replay.status, 200);
+  assert.equal(replay.data.replayed, true);
+  const conflict = await request(base, 'chat', { ...session, body: { ...chatBody, text:'另一条消息' } });
+  assert.equal(conflict.status, 409);
   const displayedChat = await until(async () => {
     const { data } = await request(base, 'state', session);
     const latest = data.chat?.messages.at(-1);
     return latest?.status === 'done' && data.chat;
   }, 'fixture DSH controller did not reply');
   assert.ok(promptText === message, 'DSH controller did not receive the original message');
+  assert.equal(events.length, 2, 'replay reached the DSH controller again');
   assert.ok(!JSON.stringify(displayedChat).includes(phoneToken), 'chat display exposed the host credential');
 
   const ledger = JSON.parse(await fs.readFile(wb.ledgerFile, 'utf8'));
@@ -151,6 +158,9 @@ try {
   assert.ok(stored.title === title && stored.branches[0].task === task, 'task text changed before storage');
   assert.ok(stored.branches[0].notes.some(n => n.text === note), 'append text changed before storage');
   assert.ok(ledger.phone.messages.length === 2 && ledger.phone.messages.every(m => m.text === message), 'chat text changed before storage');
+  const reopened = createWorkbench({ stateDir: lab, workspace: lab, env });
+  assert.equal(reopened.chat.send(chatBody).replayed, true);
+  assert.equal(reopened.chat.state().messages.length, 2);
 
   const launch = new URL(plugin.pageUrl);
   const browserKey = new URLSearchParams(launch.hash.slice(1)).get('access');
